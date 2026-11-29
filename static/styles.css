@@ -2559,6 +2559,14 @@ body.amounts-hidden .amount-sensitive {
 .ledger-table tbody tr:is(.date-row, .month-summary-row, .forecast-divider-row, .card-detail-row):hover {
   background: transparent;
 }
+/* Every other day's rows, its date row included, carry a faint flat tint, so
+   one day reads as one group. It is drawn as an image, so a row's hover color
+   still shows beneath it. */
+.ledger-table tbody tr.day-alt,
+.ledger-table tbody tr.day-alt:hover {
+  --day-tint: color-mix(in srgb, var(--line) 45%, transparent);
+  background-image: linear-gradient(var(--day-tint), var(--day-tint));
+}
 .date-pill {
   display: inline-flex;
   align-items: center;

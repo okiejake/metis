@@ -229,8 +229,23 @@ def test_rows_are_grouped_under_a_thin_row_for_each_date(client, db, user_id, ac
     checking_import(db, user_id, accounts, TODAY - timedelta(days=10), "EXAMPLE BAKERY", -6.00)
     html = page(client)
     day = (TODAY - timedelta(days=10)).isoformat()
-    assert len(re.findall(rf'<tr class="date-row">\s*<td colspan="\d+"><span class="date-pill">{day}</span>', html)) == 1
+    assert len(re.findall(rf'<tr class="date-row[^"]*">\s*<td colspan="\d+"><span class="date-pill">{day}</span>', html)) == 1
     assert 'class="ledger-date"' not in html
+
+
+def test_each_days_rows_share_one_shade_and_the_shade_alternates_day_to_day(client, db, user_id, accounts, month):
+    checking_import(db, user_id, accounts, TODAY - timedelta(days=10), "EXAMPLE BAKERY", -6.00)
+    checking_import(db, user_id, accounts, TODAY - timedelta(days=9), "EXAMPLE DELI", -8.00)
+    shades, days, day = {}, [], None
+    for cls, body in re.findall(r'<tr class="([^"]*)"[^>]*>(.*?)</tr>', page(client), re.S):
+        classes = cls.split()
+        if "date-row" in classes:
+            day = re.search(r'class="date-pill">([^<]*)<', body).group(1)
+            days.append(day)
+        if "date-row" in classes or ("ledger-row" in classes and "month-summary-row" not in classes):
+            shades.setdefault(day, set()).add("day-alt" in classes)
+    assert len(days) >= 3 and all(len(found) == 1 for found in shades.values())
+    assert [next(iter(shades[d])) for d in days] == [i % 2 == 1 for i in range(len(days))]
 
 
 def test_one_amount_column_signs_money_out(client, db, user_id, accounts, month):

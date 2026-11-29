@@ -49,6 +49,12 @@ def test_the_date_summary_and_forecast_rows_are_centered_and_ignore_hover():
     assert "background: transparent" in still.group(2)
 
 
+def test_every_other_day_is_tinted_beneath_the_hover_color_and_keeps_it_on_hover():
+    tint = re.search(r"\.ledger-table tbody tr\.day-alt,\s*\.ledger-table tbody tr\.day-alt:hover\s*\{([^}]*)\}", CSS)
+    assert tint and "background-image" in tint.group(1) and "background-color" not in tint.group(1)
+    assert CSS.index(tint.group(0)) > CSS.index(".ledger-table tbody tr:is(")
+
+
 def test_no_lines_run_between_ledger_rows():
     body = " ".join(rules(".ledger-table td"))
     assert re.search(r"border-bottom:\s*0", body)

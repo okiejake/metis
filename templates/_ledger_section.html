@@ -89,7 +89,7 @@
        wide as its text, then the amount and the balance. #}
     <table class="ledger-table">
       <tbody>
-        {% set ns = namespace(divider=false, day=none) %}
+        {% set ns = namespace(divider=false, day=none, shade_day=none, days=0) %}
         {% for row in rows %}
         {% if not ns.divider and row.row_type != 'month_summary' and row.type is defined and row.type != 'actual' and not row.due_not_posted %}
         <tr class="forecast-divider-row" id="forecast-begins">
@@ -112,16 +112,23 @@
         </tr>
         {% set ns.day = none %}
         {% else %}
-        {# Rows are grouped by date: a thin row with the date in a pill. #}
+        {# Rows are grouped by date: a thin row with the date in a pill. Every
+           other day is shaded, so a day's rows read as one group; the shade
+           follows the date, so a day split by a divider keeps it. #}
+        {% if row.date != ns.shade_day %}
+        {% set ns.days = ns.days + 1 %}
+        {% set ns.shade_day = row.date %}
+        {% endif %}
+        {% set day_alt = ' day-alt' if ns.days is even else '' %}
         {% if row.date != ns.day %}
-        <tr class="date-row">
+        <tr class="date-row{{ day_alt }}">
           <td colspan="{{ columns }}"><span class="date-pill">{{ row.date }}</span></td>
         </tr>
         {% set ns.day = row.date %}
         {% endif %}
         {% set actual = row.type == 'actual' %}
         {% set amount = row.income - row.expense %}
-        <tr class="ledger-row {{ 'actual-row' if actual else 'forecast-row' }}{% if actual %} line-{{ row.line or 'none' }}{% endif %}{{ ' due-row' if row.due_not_posted else '' }}">
+        <tr class="ledger-row {{ 'actual-row' if actual else 'forecast-row' }}{% if actual %} line-{{ row.line or 'none' }}{% endif %}{{ ' due-row' if row.due_not_posted else '' }}{{ day_alt }}">
           {# Text never wraps here: a long description fades out. The pill groups
              take no box of their own, so an empty one adds no gap. #}
           <td class="ledger-main"><div class="ledger-line">
@@ -181,7 +188,7 @@
         {% endif %}
 
         {% if row.row_type != 'month_summary' and row.type == 'card' and row.statement %}
-        <tr class="card-detail-row hidden" id="card-detail-{{ loop.index }}">
+        <tr class="card-detail-row hidden{{ day_alt }}" id="card-detail-{{ loop.index }}">
           <td colspan="{{ columns }}">
             <div class="card-detail-wrap">
               {{ stmt.summary(row.statement) }}
