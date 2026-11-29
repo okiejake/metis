@@ -3,7 +3,9 @@
 {% block content %}
 <div class="page-bar ledger-bar">
   <div class="ledger-bar-left">
+    {% if not view.transactions %}
     <span class="ledger-account">{% if account %}{{ account.name|lower }}{% else %}checking{% endif %}</span>
+    {% endif %}
     {% for chip in chips %}
     <a class="filter-chip" href="{{ base_path() }}{{ chip.url }}" aria-label="remove this filter">{{ chip.label|lower }} ×</a>
     {% endfor %}
@@ -11,6 +13,13 @@
     <a class="button-link filter-clear" href="{{ base_path() }}{{ view.url(q='', category=[], merchant='') }}">clear</a>
     {% endif %}
   </div>
+  {# The two modes (#124): every account's transactions, or one account's
+     cash flow. One control in the middle of the bar, its halves joined. #}
+  <nav class="ledger-modes" aria-label="ledger mode">
+    {% for mode, label in [('transactions', 'transactions'), ('cash-flow', 'cash flow')] %}
+    <a class="ledger-mode{{ ' is-active' if view.mode == mode else '' }}" href="{{ base_path() }}{{ view.switch(mode) }}"{% if view.mode == mode %} aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
   <div class="ledger-bar-right">
     {{ parts.filter_dialog(view, accounts, categories) }}
     {% if has_forecast %}
@@ -25,7 +34,7 @@
    the table. static/tx-edit.js fills it. #}
 <dialog id="tx-edit-dialog" class="tx-edit-dialog neu-raised" aria-label="edit transaction"></dialog>
 
-<script src="{{ base_path() }}/static/split-form.js?v=20261116a" defer></script>
+<script src="{{ base_path() }}/static/split-form.js?v=20261116b" defer></script>
 <script src="{{ base_path() }}/static/tx-edit.js?v=20261116a" defer></script>
 <script src="{{ base_path() }}/static/ledger-filter.js?v=20261115a" defer></script>
 <script>

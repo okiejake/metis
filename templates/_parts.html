@@ -25,10 +25,10 @@
    submits the picker's form, as in a list row; in a form it only sets the
    field. #}
 {% macro _picker_option(category, selected) -%}
-<option value="{{ category.id }}" {{ 'selected' if category.id == selected else '' }}>{% filter lower %}{{ category.label or category.name }}{% endfilter %}</option>
+<option value="{{ category.id }}" {{ 'selected' if category.id == selected else '' }} data-color="{{ category.color or '' }}">{% filter lower %}{{ category.label or category.name }}{% endfilter %}</option>
 {%- endmacro %}
-{% macro category_picker(field, categories, selected=None, extras=False, transfer=True, submit=False, label="category") -%}
-<select name="{{ field }}" class="category-picker" data-category-picker{% if submit %} data-picker-submit{% endif %} aria-label="{{ label }}">
+{% macro category_picker(field, categories, selected=None, extras=False, transfer=True, submit=False, label="category", pill=False) -%}
+<select name="{{ field }}" class="category-picker" data-category-picker{% if submit %} data-picker-submit{% endif %}{% if pill %} data-picker-pill{% endif %} aria-label="{{ label }}">
   <option value="">no category</option>
   {% for top in categories|rejectattr('parent_id') %}
   {% set children = categories|selectattr('parent_id', 'equalto', top.id)|list %}
@@ -291,14 +291,14 @@
 </select>
 {%- endmacro %}
 
-{# One split line in the edit form: a category, a bill, an amount and a note,
+{# One split line in the edit form: a category, a bill, a note and an amount,
    and a button that takes the line off. #}
 {% macro split_line(line, categories, bills) -%}
 <div class="split-line" data-split-line>
-  <div class="split-cell split-category">{{ category_picker('part_category', categories, line.category_id, label="line category") }}</div>
+  <div class="split-cell split-category">{{ category_picker('part_category', categories, line.category_id, label="line category", pill=True) }}</div>
   <div class="split-cell split-bill">{{ bill_select('part_bill', bills, line.bill_id) }}</div>
-  <div class="split-cell split-amount"><input type="number" name="part_amount" step="0.01" min="0" value="{{ '%.2f'|format(line.amount) if line.amount else '' }}" placeholder="0.00" aria-label="line amount" data-split-amount /></div>
   <div class="split-cell split-note"><input type="text" name="part_note" value="{{ line.note or '' }}" maxlength="500" placeholder="note" aria-label="line note" /></div>
+  <div class="split-cell split-amount"><input type="number" name="part_amount" step="0.01" min="0" value="{{ '%.2f'|format(line.amount) if line.amount else '' }}" placeholder="0.00" aria-label="line amount" data-split-amount /></div>
   <button type="button" class="icon-button split-remove" data-split-remove aria-label="remove this line"><i data-lucide="x" class="menu-icon" aria-hidden="true"></i></button>
 </div>
 {%- endmacro %}
@@ -309,21 +309,34 @@
 </li>
 {%- endmacro %}
 
-{# The ledger's filter: the account, a search of descriptions, bills and notes,
-   and categories ("all" first, then uncategorized, then each one). Apply
-   submits it once, as an address. static/ledger-filter.js narrows the category
-   list as you type and keeps "all" apart from the other picks. #}
+{# The ledger's filter: the accounts, a search of descriptions, bills and
+   notes, and categories ("all" first, then uncategorized, then each one). In
+   transactions it picks accounts, several at a time and all of them unless
+   narrowed; in cash flow it picks the one account shown. Apply submits it once,
+   as an address. static/ledger-filter.js narrows the category list as you type
+   and keeps "all" apart from the other picks. #}
 {% macro filter_dialog(view, accounts, categories) -%}
 <details class="filter-popover">
   <summary class="button-link neu-press filter-button"><i data-lucide="filter" class="menu-icon" aria-hidden="true"></i> filter</summary>
   <div class="filter-panel neu-raised">
     <form method="get" action="{{ base_path() }}/ledger" class="filter-form">
+      <input type="hidden" name="mode" value="{{ view.mode }}" />
       {% if view.start %}<input type="hidden" name="start" value="{{ view.start }}" /><input type="hidden" name="end" value="{{ view.end }}" />{% endif %}
       <div class="filter-top">
         <span class="filter-label">filter</span>
         <a class="button-link filter-cancel" href="{{ base_path() }}{{ view.url() }}" data-filter-cancel>cancel</a>
         <button type="submit" class="button-link filter-apply neu-press">apply</button>
       </div>
+      {% if view.transactions %}
+      <fieldset class="filter-field filter-accounts">
+        <legend>accounts</legend>
+        <ul class="filter-category-list">
+          {% for a in accounts %}
+          <li class="filter-category"><label><input type="checkbox" name="account" value="{{ a.id }}"{{ ' checked' if not view.account_ids or a.id in view.account_ids else '' }} /> <span>{% filter lower %}{{ a.name }}{% endfilter %}</span></label></li>
+          {% endfor %}
+        </ul>
+      </fieldset>
+      {% else %}
       <label class="filter-field">account
         <select name="account">
           {% for a in accounts %}
@@ -331,6 +344,7 @@
           {% endfor %}
         </select>
       </label>
+      {% endif %}
       <label class="filter-field">search
         <input type="search" name="q" value="{{ view.q }}" maxlength="200" placeholder="description, bill or note" />
       </label>
