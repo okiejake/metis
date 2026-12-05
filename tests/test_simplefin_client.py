@@ -66,6 +66,21 @@ def test_claim_posts_and_returns_the_access_url(fake):
     assert fake.calls[0].timeout == simplefin.TIMEOUT_SECONDS
 
 
+@pytest.mark.parametrize("call", [
+    lambda: claim(b64("https://bridge.simplefin.org/claim/abc")),
+    lambda: fetch_accounts(ACCESS, None, None),
+])
+def test_every_request_names_metis_as_its_user_agent(fake, call):
+    # cloudflare in front of simplefin refuses python's default user agent with a 403
+    fake.reply(200, b"https://user:pass@" b"bridge.simplefin.org/simplefin")
+    try:
+        call()
+    except SimplefinError:
+        pass
+    assert fake.calls[0].headers["User-Agent"] == simplefin.USER_AGENT
+    assert "python" not in simplefin.USER_AGENT.lower()
+
+
 def test_claim_without_credentials_is_a_bad_response(fake):
     fake.reply(200, b"https://bridge.simplefin.org/simplefin")
     with pytest.raises(SimplefinError) as e:
