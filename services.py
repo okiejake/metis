@@ -22,6 +22,7 @@ import migrations
 from base_path import configured_base_path
 from date_range import DEFAULT_RULE, RangeRule, resolve_rule, rule_from_saved, rule_to_saved
 from merchants import legacy_merchant_key, merchant_key
+from reconcile import DATE_WINDOW_DAYS, pair_rows
 
 DB_PATH = os.getenv("FINANCE_DB_PATH", "finance.duckdb")
 VALID_KINDS = {"income", "expense"}
@@ -578,6 +579,14 @@ SCHEMA = (
     # account's statement. Per account, so no issuer name lives in the code.
     # paid_from_account_id: the checking account that pays a card's statements.
     migrations.ACCOUNTS_TABLE.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS"),
+    migrations.SIMPLEFIN_CONNECTIONS_TABLE.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS"),
+    # Every request made to simplefin with a user's access URL, for its daily budget.
+    """
+    CREATE TABLE IF NOT EXISTS simplefin_requests (
+        user_id BIGINT NOT NULL,
+        requested_at TIMESTAMP NOT NULL
+    )
+    """,
     # Templates stand alone, shared by any number of accounts; an account
     # points at its default one.
     """
@@ -678,6 +687,7 @@ INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_imported_user_date ON imported_transactions(user_id, tx_date)",
     "CREATE INDEX IF NOT EXISTS idx_imported_user_account ON imported_transactions(user_id, account_id)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_imported_fingerprint ON imported_transactions(user_id, fingerprint)",
+    "CREATE INDEX IF NOT EXISTS idx_imported_simplefin ON imported_transactions(user_id, account_id, simplefin_id)",
     "CREATE INDEX IF NOT EXISTS idx_import_templates_user ON import_templates(user_id)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_reconciliation_import_unique "
     "ON expected_reconciliations(user_id, imported_transaction_id)",
@@ -1829,7 +1839,7 @@ def account_cycle_status(account: Dict[str, Any], today: Optional[date] = None) 
 
 
 ACCOUNT_COLUMNS = ("id, name, account_type, statement_day, due_day, payment_pattern, default_template_id, "
-                   "paid_from_account_id")
+                   "paid_from_account_id, simplefin_account_id")
 
 
 def load_accounts(user_id: int) -> List[Dict[str, Any]]:
@@ -3366,25 +3376,35 @@ def _import_content_key(tx_date: Any, amount: Any, description: Any) -> tuple:
     )
 
 
-def _account_content_counts(user_id: int, first: date, last: date) -> Dict[int, Dict[tuple, int]]:
+def _account_content_counts(user_id: int, first: date, last: date) -> Dict[tuple, Dict[tuple, int]]:
     """How many times each transaction dated within [first, last] is already
-    held by each account: account id -> content key -> count."""
+    held by each account per import method: (account id, method) -> content
+    key -> count. Duplicates are judged within one method; a copy arriving by
+    the other method is paired instead."""
     rows = fetch_all(
-        "SELECT account_id, tx_date, amount, description FROM imported_transactions "
+        "SELECT account_id, import_method, tx_date, amount, description FROM imported_transactions "
         "WHERE user_id = ? AND account_id IS NOT NULL AND tx_date >= ? AND tx_date <= ?",
         [user_id, first, last],
     )
-    counts: Dict[int, Dict[tuple, int]] = {}
-    for account_id, tx_date, amount, description in rows:
-        held = counts.setdefault(int(account_id), {})
+    counts: Dict[tuple, Dict[tuple, int]] = {}
+    for account_id, method, tx_date, amount, description in rows:
+        held = counts.setdefault((int(account_id), method), {})
         key = _import_content_key(tx_date, amount, description)
         held[key] = held.get(key, 0) + 1
     return counts
 
 
+def _import_method(row: Dict[str, Any]) -> str:
+    return row.get("import_method") or "csv"
+
+
 def _assign_import_fingerprints(rows: List[Dict[str, Any]]) -> None:
+    """Fill in the fingerprint of each row that has none. A row that arrives
+    with one keeps it: a simplefin row is named by its account and transaction id."""
     seen: Dict[tuple, int] = {}
     for row in rows:
+        if row.get("fingerprint"):
+            continue
         base_key = (
             row["account"],
             *_import_content_key(row["tx_date"], row["amount"], row["description"]),
@@ -3400,6 +3420,24 @@ def _assign_import_fingerprints(rows: List[Dict[str, Any]]) -> None:
             )
 
 
+def _other_method_rows(
+    conn: Any, user_id: int, account_id: int, method: str, first: date, last: date, paired: bool = False
+) -> List[Dict[str, Any]]:
+    """Rows of `account_id` that arrived by the method other than `method`,
+    dated within [first, last]: those not yet paired with a row of `method`,
+    or with `paired`, those already paired."""
+    column = "simplefin_id" if method == "simplefin" else "paired_fingerprint"
+    pairing = f"{column} IS NOT NULL" if paired else f"{column} IS NULL"
+    found = conn.execute(
+        f"SELECT id, tx_date, amount, merchant, description FROM imported_transactions "
+        f"WHERE user_id = ? AND account_id = ? AND import_method <> ? AND {pairing} "
+        f"AND tx_date >= ? AND tx_date <= ? ORDER BY id",
+        [user_id, account_id, method, first, last],
+    ).fetchall()
+    keys = ("id", "tx_date", "amount", "merchant", "description")
+    return [dict(zip(keys, row)) for row in found]
+
+
 def upsert_imported_transactions(
     user_id: int, rows: List[Dict[str, Any]], source_file: str
 ) -> Dict[str, int]:
@@ -3407,11 +3445,18 @@ def upsert_imported_transactions(
     Idempotent: re-uploading overlapping exports adds nothing new.
 
     A row is already imported when its fingerprint is stored, or when its account
-    already holds that transaction. The fingerprint hashes the export's label, so
-    on its own it would re-add an account's whole history the day that label is
-    worded differently; the account is what the transaction actually belongs to."""
+    already holds that transaction from the same import method. The fingerprint
+    hashes the export's label, so on its own it would re-add an account's whole
+    history the day that label is worded differently; the account is what the
+    transaction actually belongs to.
+
+    A row the account already holds from the other method (csv vs simplefin) is
+    paired with it instead of stored, and the pairing is remembered on the held
+    row: a simplefin transaction id on a csv row, a csv fingerprint on a
+    simplefin row. Counted as "paired"."""
+
     if not rows:
-        return {"inserted": 0, "skipped": 0, "transfers": 0}
+        return {"inserted": 0, "skipped": 0, "paired": 0, "transfers": 0}
 
     _assign_import_fingerprints(rows)
     fingerprints = [row["fingerprint"] for row in rows]
@@ -3419,38 +3464,110 @@ def upsert_imported_transactions(
 
     id_to_name = {int(account["id"]): str(account["name"]) for account in load_accounts(user_id)}
     dates = [_as_date(row["tx_date"]) for row in rows]
-    held = _account_content_counts(user_id, min(dates), max(dates))
+    first, last = min(dates), max(dates)
+    held = _account_content_counts(user_id, first, last)
     targets: List[Optional[int]] = [row.get("account_id") for row in rows]
 
     inserted = 0
+    paired = 0
     transfers = 0
     with get_connection() as conn:
         placeholders = ", ".join("?" for _ in fingerprints)
         existing = conn.execute(
-            f"SELECT fingerprint FROM imported_transactions "
-            f"WHERE user_id = ? AND fingerprint IN ({placeholders})",
-            [user_id, *fingerprints],
+            f"SELECT fingerprint, paired_fingerprint FROM imported_transactions "
+            f"WHERE user_id = ? AND (fingerprint IN ({placeholders}) OR paired_fingerprint IN ({placeholders}))",
+            [user_id, *fingerprints, *fingerprints],
         ).fetchall()
-        already_present = {found[0] for found in existing}
+        already_present = {value for found in existing for value in found if value}
+        sfin_accounts = sorted({account_id for row, account_id in zip(rows, targets)
+                                if _import_method(row) == "simplefin" and account_id is not None})
+        known_sfin_ids: set = set()
+        if sfin_accounts:
+            account_marks = ", ".join("?" for _ in sfin_accounts)
+            known_sfin_ids = {
+                (int(found[0]), found[1]) for found in conn.execute(
+                    f"SELECT account_id, simplefin_id FROM imported_transactions "
+                    f"WHERE user_id = ? AND simplefin_id IS NOT NULL AND account_id IN ({account_marks})",
+                    [user_id, *sfin_accounts],
+                ).fetchall()
+            }
 
+        # Steps 1-3: rows already imported by their own method are skipped.
         seen_in_batch: set = set()
         seen_on_account: Dict[tuple, int] = {}
-        for row, account_id in zip(rows, targets):
+        fresh: List[int] = []
+        for index, (row, account_id) in enumerate(zip(rows, targets)):
+            method = _import_method(row)
+            fingerprint = row["fingerprint"]
+            if method == "simplefin":
+                sfin_key = (account_id, str(row["simplefin_id"]))
+                if sfin_key in known_sfin_ids:
+                    continue
+                known_sfin_ids.add(sfin_key)
             # Counted rather than merely looked up: two identical purchases on one
             # day are two charges, so the nth copy in the file is already held only
             # if the account holds at least n of them.
+            # A simplefin row is named by its transaction id (step 1 above), so
+            # only csv rows are judged by content: a new id with the same day,
+            # amount and description is a second charge.
             already_held = False
-            if account_id is not None:
+            if account_id is not None and method != "simplefin":
                 content = _import_content_key(row["tx_date"], row["amount"], row["description"])
-                nth = seen_on_account.get((account_id, content), 0)
-                seen_on_account[(account_id, content)] = nth + 1
-                already_held = nth < held.get(account_id, {}).get(content, 0)
-            fingerprint = row["fingerprint"]
+                nth = seen_on_account.get((account_id, method, content), 0)
+                seen_on_account[(account_id, method, content)] = nth + 1
+                already_held = nth < held.get((account_id, method), {}).get(content, 0)
             if already_held or fingerprint in already_present or fingerprint in seen_in_batch:
                 continue
             if row.get("legacy_fingerprint") in already_present:
                 continue
             seen_in_batch.add(fingerprint)
+            fresh.append(index)
+
+        # Step 4: a row the account holds from the other method is paired, not added.
+        groups: Dict[tuple, List[int]] = {}
+        for index in fresh:
+            if targets[index] is not None:
+                groups.setdefault((targets[index], _import_method(rows[index])), []).append(index)
+        pair_of: Dict[int, int] = {}
+        absorbed: set = set()
+        window = timedelta(days=DATE_WINDOW_DAYS)
+        for (account_id, method), indexes in groups.items():
+            candidates = _other_method_rows(
+                conn, user_id, account_id, method, first - window, last + window
+            )
+            found = pair_rows([rows[index] for index in indexes], candidates)
+            for position, held_id in found.items():
+                pair_of[indexes[position]] = held_id
+            leftover = [index for index in indexes if index not in pair_of]
+            if method == "simplefin" or not leftover:
+                continue
+            # A csv row matching a simplefin row already paired with csv is that
+            # same csv row again, re-exported under a label worded differently
+            # (so its fingerprint differs): already imported, one-to-one.
+            already_paired = _other_method_rows(
+                conn, user_id, account_id, method, first - window, last + window, paired=True
+            )
+            for position in pair_rows([rows[index] for index in leftover], already_paired):
+                absorbed.add(leftover[position])
+
+        for index in fresh:
+            if index in absorbed:
+                continue
+            row, account_id = rows[index], targets[index]
+            method = _import_method(row)
+            if index in pair_of:
+                if method == "simplefin":
+                    conn.execute(
+                        "UPDATE imported_transactions SET simplefin_id = ? WHERE user_id = ? AND id = ?",
+                        [str(row["simplefin_id"]), user_id, pair_of[index]],
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE imported_transactions SET paired_fingerprint = ? WHERE user_id = ? AND id = ?",
+                        [row["fingerprint"], user_id, pair_of[index]],
+                    )
+                paired += 1
+                continue
             # Store the account's own name rather than the export's label, so the
             # ledger reads in the user's terms and a later rename stays coherent.
             account_label = id_to_name.get(account_id, row["account"])
@@ -3458,9 +3575,10 @@ def upsert_imported_transactions(
                 """
                 INSERT INTO imported_transactions (
                     user_id, account, account_id, tx_date, description, merchant, amount,
-                    flow, is_transfer, raw_type, category_id, source_file, fingerprint
+                    flow, is_transfer, raw_type, category_id, source_file, fingerprint,
+                    import_method, simplefin_id
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
                 """,
                 [
                     user_id,
@@ -3474,14 +3592,21 @@ def upsert_imported_transactions(
                     bool(row["is_transfer"]),
                     row["raw_type"],
                     source_file,
-                    fingerprint,
+                    row["fingerprint"],
+                    method,
+                    row.get("simplefin_id"),
                 ],
             )
             inserted += 1
             if row["is_transfer"]:
                 transfers += 1
 
-    return {"inserted": inserted, "skipped": len(rows) - inserted, "transfers": transfers}
+    return {
+        "inserted": inserted,
+        "skipped": len(rows) - inserted - paired,
+        "paired": paired,
+        "transfers": transfers,
+    }
 
 
 def load_unmapped_import_labels(user_id: int) -> List[Dict[str, Any]]:

@@ -52,6 +52,14 @@
         <button type="button" class="range-button neu-press" id="range-button" aria-haspopup="dialog">{{ range_label }}</button>
 
         <div class="header-actions">
+          {% if simplefin_header %}
+          <form method="post" action="{{ base_path() }}/simplefin/sync" class="sync-form" data-sync data-status-url="{{ base_path() }}/simplefin/status">
+            <input type="hidden" name="next" value="{{ page_address(request) }}" />
+            <button type="submit" class="icon-button" id="sync-button" aria-label="sync" title="{{ simplefin_header.title }}" data-sync-state="{{ simplefin_header.state }}">
+              <i data-lucide="{{ simplefin_header.icon }}" class="menu-icon{{ ' is-spinning' if simplefin_header.state == 'running' }}" aria-hidden="true"></i>
+            </button>
+          </form>
+          {% endif %}
           <button type="button" class="icon-button" id="amount-toggle-button" aria-label="hide amounts" title="hide amounts">
             <i data-lucide="eye-off" class="menu-icon" aria-hidden="true"></i>
           </button>
@@ -119,7 +127,8 @@
     <script src="{{ base_path() }}/static/date-range.js?v=20261113h" defer></script>
     <script src="{{ base_path() }}/static/theme.js?v=20261113a" defer></script>
     <script src="{{ base_path() }}/static/category-picker.js?v=20261116b" defer></script>
-    <script src="{{ base_path() }}/static/partial.js?v=20261116a" defer></script>
+    <script src="{{ base_path() }}/static/partial.js?v=20261205a" defer></script>
+    <script src="{{ base_path() }}/static/sync.js?v=20261205b" defer></script>
     <script src="{{ base_path() }}/static/fade.js?v=20261116a" defer></script>
     {% endif %}
     <script src="https://cdn.jsdelivr.net/npm/lucide@latest/dist/umd/lucide.min.js"></script>
