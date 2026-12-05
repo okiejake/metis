@@ -18,6 +18,7 @@ from services import (
     resolve_safe_redirect_target,
     set_user_password,
 )
+from simplefin_sync import load_connection
 from web import CurrentUser, render
 
 router = APIRouter()
@@ -53,7 +54,7 @@ def create_user(
 
 @router.get("/settings", response_class=HTMLResponse)
 def settings_page(request: Request, user: CurrentUser, section: str = "user-management", msg: str = "", err: int = 0):
-    selected_section = section if section == "user-management" else "user-management"
+    selected_section = section if section in ("user-management", "simplefin") else "user-management"
     return render(
         request,
         "settings.html",
@@ -62,6 +63,7 @@ def settings_page(request: Request, user: CurrentUser, section: str = "user-mana
         section=selected_section,
         managed_users=load_all_users(),
         personal_user=user,
+        simplefin=load_connection(int(user["id"])),
     )
 
 

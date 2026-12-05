@@ -17,6 +17,7 @@ from routes.auth import router as auth_router
 from routes.bills import router as bills_router
 from routes.one_time import router as one_time_router
 from routes.inbox import router as inbox_router
+from routes.simplefin import router as simplefin_router
 from routes.splits import router as splits_router
 from routes.statements import router as statements_router
 from routes.window import router as window_router
@@ -101,6 +102,7 @@ app.include_router(splits_router)
 app.include_router(statements_router)
 app.include_router(inbox_router)
 app.include_router(window_router)
+app.include_router(simplefin_router)
 
 
 if __name__ == "__main__":
