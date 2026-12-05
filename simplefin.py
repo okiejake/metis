@@ -21,6 +21,7 @@ _MESSAGES = {
     "payment": "simplefin says your subscription needs attention",
     "network": "couldn't reach simplefin. it will try again later.",
     "bad_response": "simplefin sent something unexpected",
+    "limit": "simplefin's daily limit is reached. try again later.",
 }
 
 _USERINFO = re.compile(r"https?://[^\s/@]*@")

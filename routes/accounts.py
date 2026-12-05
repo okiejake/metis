@@ -140,23 +140,37 @@ def _parse_paid_from(user_id: int, account_type: str, value: str) -> Optional[in
     return int(payer["id"])
 
 
-def _simplefin_choices(user_id: int, account_id: Optional[int] = None) -> dict:
+def _simplefin_choices(user_id: int, ask_path: str, asked: bool, account_id: Optional[int] = None) -> dict:
     """What the simplefin picker shows: the connection, the accounts to link
-    to, and the bridge's message if it could not be asked."""
+    to, and the bridge's message if it could not be asked. Simplefin is asked
+    only when the page was opened to choose an account (ask_path), and never
+    while the connection needs a new token."""
     connection = sync.load_connection(user_id)
+    asked = asked and bool(connection) and connection["state"] != "revoked"
     options, error = [], ""
-    if connection:
+    if asked:
         try:
             options = sync.available_accounts(user_id, account_id)
         except simplefin.SimplefinError as exc:
             error = simplefin.scrub(str(exc))
-    return {"connection": connection, "options": options, "error": error}
+    return {"connection": connection, "asked": asked, "ask_path": ask_path, "options": options, "error": error}
+
+
+def _start_sync_message(user_id: int, message: str) -> str:
+    """Start a sync after an account is linked; say when it can run if it must wait."""
+    if sync.start_sync(user_id, manual=True) == "wait":
+        wait = sync.next_sync_text(user_id)
+        if wait:
+            return f"{message}. {wait}"
+    return message
 
 
 @router.get("/accounts/new", response_class=HTMLResponse)
-def new_account_page(request: Request, user: CurrentUser, msg: str = "", err: int = 0, method: str = "csv"):
+def new_account_page(request: Request, user: CurrentUser, msg: str = "", err: int = 0, method: str = "csv",
+                     name: str = "", account_type: str = "checking"):
     return render(request, "account_new.html", msg, err, templates=it.load_templates(user["id"]),
-                  method=method, simplefin=_simplefin_choices(user["id"]))
+                  method=method, name=name, account_type=account_type,
+                  simplefin=_simplefin_choices(user["id"], "/accounts/new?method=simplefin", method == "simplefin"))
 
 
 @router.post("/accounts/new")
@@ -194,8 +208,7 @@ def add_account(
     except ValueError as exc:
         return redirect_with_message(f"/accounts/new?method={method}", str(exc), is_error=True)
     if method == "simplefin":
-        sync.start_sync(user["id"], manual=True)
-        return redirect_with_message("/accounts", f"{name.strip()} added")
+        return redirect_with_message("/accounts", _start_sync_message(user["id"], f"{name.strip()} added"))
     if chosen is None:
         return RedirectResponse(f"/templates/new?account_id={account_id}", status_code=303)
     it.set_default_template(user["id"], account_id, int(chosen["id"]))
@@ -203,7 +216,8 @@ def add_account(
 
 
 @router.get("/accounts/{account_id}/edit", response_class=HTMLResponse)
-def edit_account_page(request: Request, user: CurrentUser, account_id: int, msg: str = "", err: int = 0):
+def edit_account_page(request: Request, user: CurrentUser, account_id: int, msg: str = "", err: int = 0,
+                      link: str = ""):
     account = load_account_by_id(user["id"], account_id)
     if not account:
         return redirect_with_message("/accounts", "Account not found", is_error=True)
@@ -218,7 +232,8 @@ def edit_account_page(request: Request, user: CurrentUser, account_id: int, msg:
         paying_id=paying["id"] if paying else None,
         suggested_pattern=suggest_payment_pattern(account["name"]),
         templates=it.load_templates(user["id"]),
-        simplefin=_simplefin_choices(user["id"], account_id),
+        simplefin=_simplefin_choices(user["id"], f"/accounts/{account_id}/edit?link=simplefin", link == "simplefin",
+                                     account_id),
     )
 
 
@@ -237,9 +252,11 @@ def edit_account(
     paid_from: str = Form(""),
     simplefin_account: Optional[str] = Form(None),
 ):
-    if not load_account_by_id(user["id"], account_id):
+    account = load_account_by_id(user["id"], account_id)
+    if not account:
         return redirect_with_message("/accounts", "Account not found", is_error=True)
 
+    newly_linked = False
     try:
         cleaned_name = name.strip()
         if not cleaned_name:
@@ -274,10 +291,14 @@ def edit_account(
             it.set_default_template(user["id"], account_id,
                                     int(default_template_id) if default_template_id.strip().isdigit() else None)
         if simplefin_account is not None:
-            sync.link(user["id"], account_id, None if simplefin_account == "none" else simplefin_account)
+            chosen = None if simplefin_account in ("none", "") else simplefin_account
+            sync.link(user["id"], account_id, chosen)
+            newly_linked = chosen is not None and chosen != account["simplefin_account_id"]
     except ValueError as exc:
         return redirect_with_message(f"/accounts/{account_id}/edit", str(exc), is_error=True)
 
+    if newly_linked:
+        return redirect_with_message("/accounts", _start_sync_message(user["id"], "Account updated"))
     return redirect_with_message("/accounts", "Account updated")
 
 

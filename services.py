@@ -580,6 +580,13 @@ SCHEMA = (
     # paid_from_account_id: the checking account that pays a card's statements.
     migrations.ACCOUNTS_TABLE.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS"),
     migrations.SIMPLEFIN_CONNECTIONS_TABLE.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS"),
+    # Every request made to simplefin with a user's access URL, for its daily budget.
+    """
+    CREATE TABLE IF NOT EXISTS simplefin_requests (
+        user_id BIGINT NOT NULL,
+        requested_at TIMESTAMP NOT NULL
+    )
+    """,
     # Templates stand alone, shared by any number of accounts; an account
     # points at its default one.
     """

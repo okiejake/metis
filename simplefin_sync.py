@@ -19,10 +19,14 @@ from services import _import_squash
 from simplefin import SimplefinError
 
 OVERLAP = timedelta(days=5)
-MAX_HISTORY = timedelta(days=90)
+MAX_HISTORY = timedelta(days=89)  # strictly inside simplefin's 90-day limit
 AUTO_EVERY = timedelta(hours=24)
 MANUAL_GAP = timedelta(minutes=15)
+DAILY_REQUESTS = 20  # every request with the access URL, in any rolling 24 hours
+REQUEST_WINDOW = timedelta(hours=24)
 ACCOUNTS_CACHE_SECONDS = 10 * 60
+ACCOUNTS_FAILURE_SECONDS = 2 * 60
+TITLE_MAX = 300
 SYNC_FAILED = "sync failed. it will try again later."
 
 log = logging.getLogger(__name__)
@@ -65,7 +69,8 @@ def to_rows(account: Mapping[str, Any], sfin_account: Mapping[str, Any],
 
 # --- connection -----------------------------------------------------------------
 
-_CONNECTION_COLUMNS = "user_id, claimed_at, last_attempt_at, last_success_at, last_auto_at, state, last_error"
+_CONNECTION_COLUMNS = ("user_id, claimed_at, last_attempt_at, last_success_at, last_auto_at, state, last_error, "
+                       "last_outcome")
 
 
 def connect(user_id: int, setup_token: str, now: Optional[datetime] = None) -> None:
@@ -108,6 +113,12 @@ def _record_failure(user_id: int, err: SimplefinError) -> None:
                [state, str(err), user_id])
 
 
+def _record_outcome(user_id: int, messages: List[str], access_url: Optional[str]) -> None:
+    lines = [simplefin.scrub(line, access_url) for line in messages]
+    db.execute("UPDATE simplefin_connections SET last_outcome = ? WHERE user_id = ?",
+               ["\n".join(lines) or None, user_id])
+
+
 def _log_unexpected(user_id: int, access_url: Optional[str]) -> None:
     """Log the current exception's traceback, each line scrubbed of the access URL."""
     lines = traceback.format_exc().splitlines()
@@ -124,37 +135,77 @@ def _record_unexpected(user_id: int, access_url: Optional[str]) -> None:
         _log_unexpected(user_id, access_url)
 
 
+# --- request budget ---------------------------------------------------------------
+
+_budget_lock = threading.Lock()
+
+
+def _budget_free_at(user_id: int, now: datetime) -> Optional[datetime]:
+    """None while a request is within the daily budget; otherwise when the
+    oldest request of the last 24 hours falls out of it."""
+    times = [row[0] for row in db.fetch_all(
+        "SELECT requested_at FROM simplefin_requests WHERE user_id = ? AND requested_at > ? ORDER BY requested_at",
+        [user_id, now - REQUEST_WINDOW])]
+    if len(times) < DAILY_REQUESTS:
+        return None
+    return times[len(times) - DAILY_REQUESTS] + REQUEST_WINDOW
+
+
+def _spend(user_id: int, now: datetime) -> None:
+    """Count one request against the daily budget, or raise SimplefinError("limit")."""
+    with _budget_lock:
+        if _budget_free_at(user_id, now) is not None:
+            raise SimplefinError("limit")
+        db.execute("DELETE FROM simplefin_requests WHERE user_id = ? AND requested_at <= ?",
+                   [user_id, now - REQUEST_WINDOW])
+        db.execute("INSERT INTO simplefin_requests (user_id, requested_at) VALUES (?, ?)", [user_id, now])
+
+
 # --- linking --------------------------------------------------------------------
 
 _clock = time.monotonic
 _accounts_cache: Dict[int, tuple] = {}
 
 
-def available_accounts(user_id: int, account_id: Optional[int] = None) -> List[Dict[str, str]]:
+def available_accounts(user_id: int, account_id: Optional[int] = None,
+                       now: Optional[datetime] = None) -> List[Dict[str, str]]:
     """SimpleFIN accounts not linked to another Metis account (account_id's own
-    link stays listed). One balances-only request, reused for ten minutes."""
+    link stays listed). One balances-only request, reused for ten minutes; a
+    failure is reused for two."""
     cached = _accounts_cache.get(user_id)
-    if cached and _clock() - cached[0] < ACCOUNTS_CACHE_SECONDS:
+    age = _clock() - cached[0] if cached else None
+    if cached and isinstance(cached[1], SimplefinError) and age < ACCOUNTS_FAILURE_SECONDS:
+        raise cached[1]
+    if cached and not isinstance(cached[1], SimplefinError) and age < ACCOUNTS_CACHE_SECONDS:
         listed = cached[1]
     else:
         access_url = _access_url(user_id)
         if not access_url:
             return []
+        _spend(user_id, now or datetime.now())
         try:
-            data = simplefin.fetch_accounts(access_url, None, None, balances_only=True)
+            listed = _parse_accounts(simplefin.fetch_accounts(access_url, None, None, balances_only=True))
         except SimplefinError as err:
             if err.kind == "revoked":
                 _record_failure(user_id, err)
+            _accounts_cache[user_id] = (_clock(), err)
             raise
-        institutions = {c.get("conn_id"): c.get("name") or "" for c in data.get("connections") or []}
-        listed = [{"id": str(a["id"]), "name": a.get("name") or "",
-                   "institution": institutions.get(a.get("conn_id"), "")}
-                  for a in data.get("accounts") or [] if a.get("id")]
         _accounts_cache[user_id] = (_clock(), listed)
     taken = {row[0] for row in db.fetch_all(
         "SELECT simplefin_account_id FROM accounts WHERE user_id = ? AND simplefin_account_id IS NOT NULL "
         "AND id IS DISTINCT FROM ?", [user_id, account_id])}
     return [dict(a) for a in listed if a["id"] not in taken]
+
+
+def _parse_accounts(data: Mapping[str, Any]) -> List[Dict[str, str]]:
+    try:
+        institutions = {c.get("conn_id"): c.get("name") or "" for c in data.get("connections") or []}
+        return [{"id": str(a["id"]), "name": str(a.get("name") or ""),
+                 "institution": str(institutions.get(a.get("conn_id"), ""))}
+                for a in data.get("accounts") or [] if a.get("id")]
+    except (KeyError, TypeError, ValueError, AttributeError):
+        # its text may carry anything, so none of it is kept
+        raise SimplefinError("bad_response") from None
 
 
 def link(user_id: int, account_id: int, simplefin_account_id: Optional[str]) -> None:
@@ -176,7 +227,7 @@ def _linked_accounts(user_id: int) -> List[Dict[str, Any]]:
 
 def sync_window(user_id: int, now: datetime) -> datetime:
     """Five days before the oldest of each linked account's latest simplefin
-    transaction; ninety days for an account with none, and never further back."""
+    transaction; MAX_HISTORY for an account with none, and never further back."""
     floor = now - MAX_HISTORY
     rows = db.fetch_all(
         "SELECT (SELECT MAX(t.tx_date) FROM imported_transactions t "
@@ -197,7 +248,9 @@ class SyncOutcome:
 
 def sync_user(user_id: int, now: Optional[datetime] = None) -> SyncOutcome:
     """One request for every linked account, stored like a CSV import. Records
-    the attempt and its outcome on the connection; never raises SimplefinError."""
+    the attempt and its outcome on the connection; never raises SimplefinError.
+    Only a real request is recorded: with nothing linked, or the daily budget
+    spent, nothing is asked and nothing changes."""
     now = now or datetime.now()
     access_url = None
     outcome = SyncOutcome(ok=True)
@@ -205,19 +258,30 @@ def sync_user(user_id: int, now: Optional[datetime] = None) -> SyncOutcome:
         access_url = _access_url(user_id)
         if not access_url:
             return SyncOutcome(ok=False)
-        db.execute("UPDATE simplefin_connections SET last_attempt_at = ? WHERE user_id = ?", [now, user_id])
         linked = _linked_accounts(user_id)
-        if linked:
-            data = simplefin.fetch_accounts(access_url, sync_window(user_id, now), now,
-                                            account_ids=[a["simplefin_account_id"] for a in linked])
-            _store(user_id, linked, data, access_url, outcome)
+        if not linked:
+            return outcome
+        start = sync_window(user_id, now)
+        try:
+            _spend(user_id, now)
+        except SimplefinError:
+            return SyncOutcome(ok=False)
+        db.execute("UPDATE simplefin_connections SET last_attempt_at = ? WHERE user_id = ?", [now, user_id])
+        data = simplefin.fetch_accounts(access_url, start, now,
+                                        account_ids=[a["simplefin_account_id"] for a in linked])
+        _store(user_id, linked, data, access_url, outcome)
         db.execute("UPDATE simplefin_connections SET state = 'ok', last_error = NULL, last_success_at = ? "
                    "WHERE user_id = ?", [now, user_id])
+        _record_outcome(user_id, outcome.messages, access_url)
         return outcome
     except SimplefinError as err:
         _record_failure(user_id, err)
     except Exception:  # not simplefin's fault: keep a scrubbed trace for the server log
         _record_unexpected(user_id, access_url)
+    try:
+        _record_outcome(user_id, outcome.messages, access_url)
+    except Exception:
+        _log_unexpected(user_id, access_url)
     return SyncOutcome(ok=False, added=outcome.added)
 
 
@@ -273,7 +337,8 @@ def _lock_for(user_id: int) -> threading.Lock:
 
 def start_sync(user_id: int, manual: bool, now: Optional[datetime] = None) -> str:
     """Start a background sync if the request budget allows. A request while
-    one runs joins it rather than starting another."""
+    one runs joins it rather than starting another. With nothing linked there
+    is nothing to ask, and no attempt is recorded."""
     now = now or datetime.now()
     connection = load_connection(user_id)
     if connection is None:
@@ -290,6 +355,10 @@ def start_sync(user_id: int, manual: bool, now: Optional[datetime] = None) -> st
             return "none"
         if connection["state"] == "revoked":
             return "revoked"
+        if not _linked_accounts(user_id):
+            return "unlinked"
+        if _budget_free_at(user_id, now) is not None:
+            return "wait"
         if manual:
             last = connection["last_attempt_at"]
             if last is not None and now - last < MANUAL_GAP:
@@ -320,15 +389,21 @@ def _run(user_id: int, now: datetime, lock: threading.Lock) -> None:
 
 
 def present(status: Dict[str, Any]) -> Dict[str, Any]:
-    """The status with what the header shows: its hover text and icon."""
+    """The status with what the header shows: its hover text and icon. The
+    last outcome follows the last sync time, shortened to keep the text short."""
     success = status["last_success_at"]
-    title = f"last sync {success.replace('T', ' ')[:16]}" if success else "not synced yet"
+    head = f"last sync {success.replace('T', ' ')[:16]}" if success else "not synced yet"
     broken = status["state"] in ("failed", "revoked")
+    tail = ""
     if broken and status["last_error"]:
-        title += f" · {status['last_error']}"
+        tail += f" · {status['last_error']}"
     if status["next_manual_at"]:
-        title += f" · sync again at {status['next_manual_at'][11:16]}"
-    return {**status, "title": title, "icon": "x" if broken else "refresh-cw"}
+        tail += f" · sync again at {status['next_manual_at'][11:16]}"
+    outcome = " · ".join((status.get("last_outcome") or "").splitlines())
+    room = TITLE_MAX - len(head) - len(tail) - len(" · ")
+    if outcome and room > 0:
+        head += " · " + (outcome if len(outcome) <= room else outcome[:room - 1] + "…")
+    return {**status, "title": (head + tail)[:TITLE_MAX], "icon": "x" if broken else "refresh-cw"}
 
 
 def status(user_id: int, now: Optional[datetime] = None) -> Dict[str, Any]:
@@ -336,17 +411,27 @@ def status(user_id: int, now: Optional[datetime] = None) -> Dict[str, Any]:
     now = now or datetime.now()
     connection = load_connection(user_id)
     if connection is None:
-        return present({"state": "none", "last_success_at": None, "last_error": None, "next_manual_at": None, "added": 0})
+        return present({"state": "none", "last_success_at": None, "last_error": None, "last_outcome": None,
+                        "next_manual_at": None, "added": 0})
     attempt = connection["last_attempt_at"]
-    next_manual = attempt + MANUAL_GAP if attempt is not None and attempt + MANUAL_GAP > now else None
+    waits = [attempt + MANUAL_GAP] if attempt is not None and attempt + MANUAL_GAP > now else []
+    waits += [at for at in [_budget_free_at(user_id, now)] if at is not None]
+    next_manual = max(waits) if waits else None
     success = connection["last_success_at"]
     return present({
         "state": "running" if _lock_for(user_id).locked() else connection["state"],
         "last_success_at": success.isoformat() if success else None,
         "last_error": connection["last_error"],
+        "last_outcome": connection["last_outcome"],
         "next_manual_at": next_manual.isoformat() if next_manual else None,
         "added": _last_added.get(user_id, 0),
     })
+
+
+def next_sync_text(user_id: int) -> str:
+    """'sync can run again at HH:MM' while a manual sync would wait, else ''."""
+    at = status(user_id)["next_manual_at"]
+    return f"sync can run again at {datetime.fromisoformat(at):%H:%M}" if at else ""
 
 
 def _join_all(timeout: float = 5) -> None:

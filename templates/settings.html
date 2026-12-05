@@ -28,6 +28,9 @@
       {% if simplefin %}
       <p>last sync {{ simplefin.last_success_at.strftime('%Y-%m-%d %H:%M') if simplefin.last_success_at else 'never' }}</p>
       {% if simplefin.last_error %}<p class="card-note">{{ simplefin.last_error }}</p>{% endif %}
+      {% if simplefin.last_outcome %}<ul class="card-note">
+        {% for line in simplefin.last_outcome.splitlines() %}<li>{{ line }}</li>{% endfor %}
+      </ul>{% endif %}
       {% endif %}
       <form method="post" action="{{ base_path() }}/simplefin/connect" class="inline-form">
         <label>

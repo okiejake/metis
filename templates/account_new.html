@@ -14,11 +14,11 @@
     <div class="grid-form">
       <label>
         name
-        <input type="text" name="name" required autofocus />
+        <input type="text" name="name" value="{{ name }}" required autofocus />
       </label>
       <div class="full-row choice-cards" role="radiogroup" aria-label="type">
-        {{ parts.choice_card('account_type', 'checking', 'checking', checked=True) }}
-        {{ parts.choice_card('account_type', 'credit_card', 'credit card') }}
+        {{ parts.choice_card('account_type', 'checking', 'checking', checked=account_type != 'credit_card') }}
+        {{ parts.choice_card('account_type', 'credit_card', 'credit card', checked=account_type == 'credit_card') }}
       </div>
       {{ parts.cycle_fields() }}
     </div>
@@ -63,7 +63,17 @@
       const method = form.elements.method.value;
       form.querySelectorAll('[data-method]').forEach((step) => step.classList.toggle('hidden', step.dataset.method !== method));
     }
-    form.addEventListener('change', (event) => { if (event.target.name === 'method') { syncMethod(); } });
+    // simplefin's accounts are asked for only when chosen: reload to ask, keeping what was typed.
+    function askSimplefin() {
+      const ask = form.querySelector('[data-simplefin-ask]');
+      if (form.elements.method.value !== 'simplefin' || !ask) { return false; }
+      const url = new URL(ask.href);
+      url.searchParams.set('name', form.elements.name.value);
+      url.searchParams.set('account_type', form.elements.account_type.value);
+      window.location.assign(url);
+      return true;
+    }
+    form.addEventListener('change', (event) => { if (event.target.name === 'method' && !askSimplefin()) { syncMethod(); } });
     syncMethod();
   })();
 </script>

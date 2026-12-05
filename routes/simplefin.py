@@ -1,6 +1,3 @@
-from datetime import datetime
-from typing import Optional
-
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import JSONResponse
 
@@ -39,12 +36,13 @@ def run_sync(request: Request, user: CurrentUser, auto: str = Form(""), next: st
     if result == "started" or result == "running":
         return redirect_with_message(next, "sync started")
     if result == "wait" and current["next_manual_at"]:
-        at = datetime.fromisoformat(current["next_manual_at"]).strftime("%H:%M")
-        return redirect_with_message(next, f"sync can run again at {at}", is_error=True)
+        return redirect_with_message(next, sync.next_sync_text(user_id), is_error=True)
     if result == "revoked":
         return redirect_with_message(next, "needs a new token", is_error=True)
     if result == "none":
         return redirect_with_message(next, "not connected", is_error=True)
+    if result == "unlinked":
+        return redirect_with_message(next, "no account is linked to simplefin", is_error=True)
     return redirect_with_message(next, "already up to date")
 
 

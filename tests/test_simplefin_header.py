@@ -73,9 +73,10 @@ def test_json_carries_the_same_title_and_icon_as_the_render(client, db, user_id)
     assert 'data-lucide="x"' in page and "reach simplefin. it will try again later." in page
 
 
-def test_a_rate_limited_click_is_a_200_with_no_x(client, db, user_id, monkeypatch):
+def test_a_rate_limited_click_is_a_200_with_no_x(client, db, user_id, accounts, monkeypatch):
     monkeypatch.setattr(simplefin, "_request", Fake())
     connected(db, user_id)
+    sync.link(user_id, accounts["Example Checking"], "SA1")
     json = {"Accept": "application/json"}
     client.post("/simplefin/sync", headers=json)
     sync._join_all()

@@ -155,7 +155,8 @@ def test_connecting_from_add_account_returns_to_it_under_the_base_path(under_bas
     monkeypatch.setattr(simplefin, "_request", Fake())
     sign_in(client, db, user_id)
     page = client.get(f"{BASE}/accounts/new?method=simplefin").text
-    [next_path] = re.findall(r'<form[^>]*id="simplefin-connect"[^>]*>\s*<input type="hidden" name="next" value="([^"]*)"', page)
+    connect_form = r'<form[^>]*id="simplefin-connect"[^>]*>\s*<input type="hidden" name="next" value="([^"]*)"'
+    [next_path] = re.findall(connect_form, page)
 
     response = client.post(f"{BASE}/simplefin/connect", data={"setup_token": token(), "next": next_path},
                            follow_redirects=False)

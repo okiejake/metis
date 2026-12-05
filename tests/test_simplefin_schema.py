@@ -78,7 +78,7 @@ def test_an_old_database_gains_the_columns_and_keeps_ids(v040):
     with v040.get_connection() as conn:
         assert "simplefin_account_id" in cols(conn, "accounts")
         assert {"import_method", "simplefin_id", "paired_fingerprint"} <= cols(conn, "imported_transactions")
-        assert "access_url" in cols(conn, "simplefin_connections")
+        assert {"access_url", "last_outcome"} <= cols(conn, "simplefin_connections")
         assert conn.execute("SELECT id, name FROM accounts ORDER BY id").fetchall() == accounts
         assert conn.execute(
             "SELECT id, description, amount, fingerprint FROM imported_transactions ORDER BY id"
@@ -86,3 +86,19 @@ def test_an_old_database_gains_the_columns_and_keeps_ids(v040):
         assert conn.execute("SELECT DISTINCT import_method FROM imported_transactions").fetchall() == [("csv",)]
         assert conn.execute("SELECT DISTINCT simplefin_account_id FROM accounts").fetchall() == [(None,)]
     assert simplefin_steps <= {row[0] for row in v040.fetch_all("SELECT name FROM applied_migrations")}
+
+
+def test_a_connection_table_without_the_outcome_gains_it(db, user_id):
+    with db.get_connection() as conn:
+        conn.execute("DROP TABLE simplefin_connections")
+        conn.execute(old_shape(migrations.SIMPLEFIN_CONNECTIONS_TABLE, "simplefin_connections", "last_outcome"))
+        conn.execute("INSERT INTO simplefin_connections (user_id, access_url) "
+                     "VALUES (?, 'https://u:p@bridge.example.test')", [user_id])
+        conn.execute("DELETE FROM applied_migrations WHERE name = 'simplefin_outcome'")
+        assert "last_outcome" not in cols(conn, "simplefin_connections")
+
+    db.init_db()
+
+    with db.get_connection() as conn:
+        assert "last_outcome" in cols(conn, "simplefin_connections")
+        assert conn.execute("SELECT user_id, last_outcome FROM simplefin_connections").fetchall() == [(user_id, None)]

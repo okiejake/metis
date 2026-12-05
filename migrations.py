@@ -511,7 +511,8 @@ def _simplefin_transactions(conn: duckdb.DuckDBPyConnection) -> None:
 
 
 # One simplefin connection per user. access_url holds credentials and is never
-# shown or logged. state is 'ok', 'failed' or 'revoked'.
+# shown or logged. state is 'ok', 'failed' or 'revoked'. last_outcome is the
+# last sync's lines (new, matched, simplefin's own messages), one per line.
 SIMPLEFIN_CONNECTIONS_TABLE = """
     CREATE TABLE simplefin_connections (
         user_id BIGINT PRIMARY KEY,
@@ -521,9 +522,18 @@ SIMPLEFIN_CONNECTIONS_TABLE = """
         last_success_at TIMESTAMP,
         last_auto_at TIMESTAMP,
         state TEXT NOT NULL DEFAULT 'ok',
-        last_error TEXT
+        last_error TEXT,
+        last_outcome TEXT
     )
 """
+
+
+def _simplefin_outcome(conn: duckdb.DuckDBPyConnection) -> None:
+    """A connection keeps its last sync's outcome. A database without a
+    connection table yet gets the column when the table is created."""
+    if not _exists(conn, "simplefin_connections") or "last_outcome" in _columns(conn, "simplefin_connections"):
+        return
+    conn.execute("ALTER TABLE simplefin_connections ADD COLUMN last_outcome TEXT")
 
 
 # The steps that bring a v0.4.0 database to this version's shape, in order.
@@ -540,4 +550,5 @@ STEPS: List[Step] = [
     ("split_bills", _split_bills),
     ("simplefin_accounts", _simplefin_accounts),
     ("simplefin_transactions", _simplefin_transactions),
+    ("simplefin_outcome", _simplefin_outcome),
 ]

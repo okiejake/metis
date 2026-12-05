@@ -165,8 +165,10 @@
 {%- endmacro %}
 
 {# Linking to a simplefin account. Not connected: a token field (its form,
-   simplefin_connect_form, sits outside the page's own form). Connected: one
-   card per account, plus none when an account may be unlinked. #}
+   simplefin_connect_form, sits outside the page's own form). Connected: a
+   link that opens the page to choose (simplefin is asked only then), or,
+   once asked, one card per account, plus none when an account may be
+   unlinked. A connection that needs a new token points to settings. #}
 {% macro simplefin_connect_form(next_path) -%}
 <form method="post" action="{{ base_path() }}/simplefin/connect" id="simplefin-connect">
   <input type="hidden" name="next" value="{{ next_path }}" />
@@ -178,10 +180,15 @@
 <div class="grid-form">
   <label>
     setup token
-    <input type="text" name="setup_token" form="simplefin-connect" autocomplete="off" />
+    <input type="password" name="setup_token" form="simplefin-connect" autocomplete="off" />
   </label>
   <div><button type="submit" form="simplefin-connect" class="button-link">connect</button></div>
 </div>
+{% elif simplefin.connection.state == 'revoked' %}
+<a class="button-link" href="{{ base_path() }}/settings?section=simplefin">needs a new token</a>
+{% elif not simplefin.asked %}
+{% if account and account.simplefin_account_id %}<p class="card-note">linked</p>{% endif %}
+<a class="button-link" href="{{ base_path() }}{{ simplefin.ask_path }}" data-simplefin-ask>choose simplefin account</a>
 {% else %}
 {% if simplefin.error %}<p class="card-note">{{ simplefin.error }}</p>{% endif %}
 <div class="choice-cards" role="radiogroup" aria-label="simplefin account">

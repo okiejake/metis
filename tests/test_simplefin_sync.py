@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 
 import import_templates
+from conftest import add_imported
 import simplefin
 import simplefin_sync as sync
 from simplefin import SimplefinError
@@ -168,27 +169,27 @@ def test_link_refuses_a_second_account(db, user_id, accounts):
 
 # --- window ------------------------------------------------------------------
 
-def test_window_overlaps_five_days_and_caps_at_ninety(db, user_id, accounts, fake):
+def test_window_overlaps_five_days_and_caps_at_eighty_nine(db, user_id, accounts, fake):
     connected(db, user_id)
     checking = accounts["Example Checking"]
     sync.link(user_id, checking, "SA1")
-    assert sync.sync_window(user_id, NOW) == NOW - timedelta(days=90)
+    assert sync.sync_window(user_id, NOW) == NOW - timedelta(days=89)
 
     fake.accounts([sfin_account("SA1", txns=[txn("T1", day=date(2026, 3, 10))])])
     sync.sync_user(user_id, NOW)
     assert sync.sync_window(user_id, NOW) == datetime(2026, 3, 5)
 
     db.execute("UPDATE imported_transactions SET tx_date = ? WHERE account_id = ?", [date(2025, 1, 1), checking])
-    assert sync.sync_window(user_id, NOW) == NOW - timedelta(days=90)
+    assert sync.sync_window(user_id, NOW) == NOW - timedelta(days=89)
 
 
-def test_window_takes_the_earliest_and_an_unsynced_account_asks_for_ninety(db, user_id, accounts, fake):
+def test_window_takes_the_earliest_and_an_unsynced_account_asks_for_eighty_nine(db, user_id, accounts, fake):
     connected(db, user_id)
     sync.link(user_id, accounts["Example Checking"], "SA1")
     fake.accounts([sfin_account("SA1", txns=[txn("T1", day=date(2026, 3, 10))])])
     sync.sync_user(user_id, NOW)
     sync.link(user_id, accounts["Example Card"], "SA2")
-    assert sync.sync_window(user_id, NOW) == NOW - timedelta(days=90)
+    assert sync.sync_window(user_id, NOW) == NOW - timedelta(days=89)
 
 
 # --- sync --------------------------------------------------------------------
@@ -207,7 +208,7 @@ def test_sync_imports_and_reports(db, user_id, accounts, fake):
     query = fake.calls[0].query
     assert sorted(query["account"]) == ["SA1", "SA2"] and query["version"] == ["2"]
     assert "pending" not in query
-    assert query["start-date"] == [str(int((NOW - timedelta(days=90)).timestamp()))]
+    assert query["start-date"] == [str(int((NOW - timedelta(days=89)).timestamp()))]
     assert query["end-date"] == [str(int(NOW.timestamp()))]
     assert [r[0] for r in stored(db, checking)] == ["T1", "T2"]
     loaded = sync.load_connection(user_id)
@@ -326,7 +327,7 @@ def test_two_requests_at_once_make_one_call(db, user_id, accounts, fake):
 
 def test_status_before_any_sync(db, user_id, fake):
     assert sync.status(user_id) == {"state": "none", "last_success_at": None, "last_error": None,
-                                    "next_manual_at": None, "added": 0,
+                                    "last_outcome": None, "next_manual_at": None, "added": 0,
                                     "title": "not synced yet", "icon": "refresh-cw"}
     connected(db, user_id)
     assert sync.status(user_id)["state"] == "ok"
@@ -361,7 +362,7 @@ def test_an_error_before_the_request_is_recorded_not_raised(db, user_id, account
     def broken(*args):
         raise RuntimeError("lookup failed")
 
-    monkeypatch.setattr(sync, "_linked_accounts", broken)
+    monkeypatch.setattr(sync, "sync_window", broken)
     with caplog.at_level("ERROR", logger="simplefin_sync"):
         assert sync.start_sync(user_id, manual=True, now=NOW) == "started"
         sync._join_all()
@@ -439,3 +440,113 @@ def test_a_malformed_reply_stores_nothing(db, user_id, accounts, fake):
     assert not sync.sync_user(user_id, NOW).ok
     assert stored(db, accounts["Example Checking"]) == []
     assert sync.load_connection(user_id)["last_error"] == str(SimplefinError("bad_response"))
+
+
+# --- the first linked account ----------------------------------------------------
+
+def test_nothing_linked_asks_and_records_nothing(db, user_id, accounts, fake):
+    connected(db, user_id)
+    assert sync.start_sync(user_id, manual=False, now=NOW) == "unlinked"
+    assert sync.start_sync(user_id, manual=True, now=NOW) == "unlinked"
+    assert sync.sync_user(user_id, NOW).ok
+    sync._join_all()
+    loaded = sync.load_connection(user_id)
+    assert (loaded["last_auto_at"], loaded["last_attempt_at"], loaded["last_success_at"]) == (None, None, None)
+    assert fake.calls == []
+
+
+def test_the_first_linked_account_syncs_right_away(db, user_id, accounts, fake):
+    connected(db, user_id)
+    sync.start_sync(user_id, manual=False, now=NOW)
+    sync._join_all()
+    sync.link(user_id, accounts["Example Checking"], "SA1")
+    assert sync.start_sync(user_id, manual=True, now=NOW + timedelta(minutes=1)) == "started"
+    sync._join_all()
+    assert len(fake.calls) == 1
+
+
+# --- the last outcome --------------------------------------------------------------
+
+def test_the_last_outcome_is_kept_scrubbed_and_shown_in_the_title(db, user_id, accounts, fake):
+    connected(db, user_id)
+    checking = accounts["Example Checking"]
+    sync.link(user_id, checking, "SA1")
+    add_imported(db, user_id, checking, "Example Checking", date(2026, 3, 17), "ACME COFFEE 0042", -10.0)
+    fake.accounts([sfin_account("SA1", txns=[txn("T1"), txn("T2", amount="-20.00", description="SAMPLE BOOKS")])],
+                  errlist=[{"msg": "reauth needed at " + ACCESS}])
+    assert sync.sync_user(user_id, NOW).ok
+    loaded = sync.load_connection(user_id)
+    lines = loaded["last_outcome"].split("\n")
+    assert lines[0] == "Example Checking: 1 new, 1 matched existing, 0 already imported"
+    assert lines[1].startswith("reauth needed at") and "pass" not in lines[1] and "example.test" not in lines[1]
+    assert "access_url" not in loaded
+    title = sync.status(user_id, now=NOW + timedelta(hours=1))["title"]
+    assert title.startswith(f"last sync {NOW:%Y-%m-%d %H:%M} · Example Checking: 1 new, 1 matched existing")
+    assert "pass" not in title
+
+    fake.accounts([sfin_account("SA1", txns=[txn("T1")])])
+    assert sync.sync_user(user_id, NOW + timedelta(hours=1)).ok
+    assert sync.load_connection(user_id)["last_outcome"] is None
+
+
+def test_a_long_outcome_keeps_the_title_short(db, user_id, accounts, fake):
+    connected(db, user_id)
+    sync.link(user_id, accounts["Example Checking"], "SA1")
+    fake.accounts([sfin_account("SA1")], errlist=[{"msg": "y" * 190}] * 5)
+    sync.sync_user(user_id, NOW)
+    title = sync.status(user_id, now=NOW + timedelta(minutes=1))["title"]
+    assert len(title) <= 300 and title.endswith(f"sync again at {NOW + timedelta(minutes=15):%H:%M}")
+
+
+# --- account list failures -----------------------------------------------------------
+
+def test_a_malformed_account_list_is_a_bad_response(db, user_id, fake):
+    connected(db, user_id)
+    fake.accounts_reply = (200, b'{"accounts": ["not an account"], "connections": [7]}')
+    with pytest.raises(SimplefinError) as err:
+        sync.available_accounts(user_id)
+    assert err.value.kind == "bad_response"
+
+
+def test_a_failed_account_list_is_not_asked_again_for_two_minutes(db, user_id, fake, monkeypatch):
+    connected(db, user_id)
+    clock = [1000.0]
+    monkeypatch.setattr(sync, "_clock", lambda: clock[0])
+    fake.error = URLError("down")
+    with pytest.raises(SimplefinError):
+        sync.available_accounts(user_id)
+    clock[0] += 100
+    with pytest.raises(SimplefinError):
+        sync.available_accounts(user_id)
+    assert len(fake.calls) == 1
+    clock[0] += 30
+    fake.error = None
+    assert sync.available_accounts(user_id) == []
+    assert len(fake.calls) == 2
+
+
+# --- daily request budget ----------------------------------------------------------------
+
+def test_twenty_requests_a_day_at_most(db, user_id, accounts, fake, monkeypatch):
+    connected(db, user_id)
+    sync.link(user_id, accounts["Example Checking"], "SA1")
+    sync.available_accounts(user_id, now=NOW)
+    for minute in range(1, 20):
+        sync.sync_user(user_id, NOW + timedelta(minutes=minute))
+    assert len(fake.calls) == 20
+
+    later = NOW + timedelta(hours=3)
+    assert sync.start_sync(user_id, manual=True, now=later) == "wait"
+    assert sync.start_sync(user_id, manual=False, now=later) == "wait"
+    assert sync.status(user_id, now=later)["next_manual_at"] == (NOW + timedelta(hours=24)).isoformat()
+    sync._accounts_cache.clear()
+    with pytest.raises(SimplefinError) as err:
+        sync.available_accounts(user_id, now=later)
+    assert str(err.value) == "simplefin's daily limit is reached. try again later."
+    assert not sync.sync_user(user_id, later).ok
+    assert len(fake.calls) == 20
+    assert sync.load_connection(user_id)["state"] == "ok"
+
+    assert sync.start_sync(user_id, manual=True, now=NOW + timedelta(hours=24, seconds=1)) == "started"
+    sync._join_all()
+    assert len(fake.calls) == 21
