@@ -239,6 +239,23 @@ def _direction(row: Mapping[str, str], t: Mapping[str, Any], raw_type: str) -> T
     return raw > 0, abs(raw)
 
 
+def classify(description: str, raw_type: str, is_credit: bool, size: float, account: Mapping[str, Any],
+             transfer_patterns: Sequence[str] = ()) -> Tuple[float, str, bool]:
+    """(signed amount, flow, is transfer) for one transaction, whatever its source."""
+    on_card = account.get("account_type") == "credit_card"
+    if is_credit:
+        # Money in is positive whatever it is called. A payment to a card is only
+        # singled out so it is not counted as a refund.
+        is_payment = on_card and bool(_CARD_PAYMENT_RE.search(description) or _CARD_PAYMENT_RE.search(raw_type))
+        amount, is_transfer = size, is_payment
+        flow = "transfer" if is_payment else ("refund" if on_card else "income")
+    else:
+        pays_card = not on_card and _matches_any(description, transfer_patterns)
+        amount, is_transfer = -size, pays_card
+        flow = "transfer" if pays_card else "expense"
+    return amount, flow, is_transfer
+
+
 def parse_row(row: Mapping[str, str], t: Mapping[str, Any], account: Mapping[str, Any],
               transfer_patterns: Sequence[str] = ()) -> Dict[str, Any]:
     description = _import_squash(row.get(t["description_field"]))
@@ -251,16 +268,7 @@ def parse_row(row: Mapping[str, str], t: Mapping[str, Any], account: Mapping[str
     is_credit, size = _direction(row, t, raw_type)
 
     on_card = account.get("account_type") == "credit_card"
-    if is_credit:
-        # Money in is positive whatever it is called. A payment to a card is only
-        # singled out so it is not counted as a refund.
-        is_payment = on_card and bool(_CARD_PAYMENT_RE.search(description) or _CARD_PAYMENT_RE.search(raw_type))
-        amount, is_transfer = size, is_payment
-        flow = "transfer" if is_payment else ("refund" if on_card else "income")
-    else:
-        pays_card = not on_card and _matches_any(description, transfer_patterns)
-        amount, is_transfer = -size, pays_card
-        flow = "transfer" if pays_card else "expense"
+    amount, flow, is_transfer = classify(description, raw_type, is_credit, size, account, transfer_patterns)
 
     return {
         "account": account["name"],
