@@ -145,6 +145,11 @@
     }
   });
 
+  // A sync that added transactions: fetch every section again.
+  document.addEventListener('metis:synced', () => {
+    document.querySelectorAll('[data-section]').forEach((section) => { refresh(section); });
+  });
+
   // For the ledger's edit dialog (tx-edit.js), which sits outside the section.
   window.metisSections = { swap, nextOf };
 

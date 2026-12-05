@@ -14,11 +14,11 @@
     <div class="grid-form">
       <label>
         name
-        <input type="text" name="name" required autofocus />
+        <input type="text" name="name" value="{{ name }}" required autofocus />
       </label>
       <div class="full-row choice-cards" role="radiogroup" aria-label="type">
-        {{ parts.choice_card('account_type', 'checking', 'checking', checked=True) }}
-        {{ parts.choice_card('account_type', 'credit_card', 'credit card') }}
+        {{ parts.choice_card('account_type', 'checking', 'checking', checked=account_type != 'credit_card') }}
+        {{ parts.choice_card('account_type', 'credit_card', 'credit card', checked=account_type == 'credit_card') }}
       </div>
       {{ parts.cycle_fields() }}
     </div>
@@ -27,12 +27,13 @@
   <section class="panel flow-step">
     <div class="panel-head"><h2>2. import method</h2></div>
     <div class="choice-cards" role="radiogroup" aria-label="import method">
-      {{ parts.choice_card('method', 'csv', 'csv', 'upload a csv', checked=True) }}
+      {{ parts.choice_card('method', 'csv', 'csv', 'upload a csv', checked=method != 'simplefin') }}
+      {{ parts.choice_card('method', 'simplefin', 'simplefin', 'sync from your bank', checked=method == 'simplefin') }}
       {{ parts.choice_card('method', 'plaid', 'plaid', 'coming soon', disabled=True) }}
     </div>
   </section>
 
-  <section class="panel flow-step">
+  <section class="panel flow-step" data-method="csv">
     <div class="panel-head"><h2>3. template</h2></div>
     <div class="choice-cards" role="radiogroup" aria-label="template">
       {% for t in templates %}
@@ -42,10 +43,38 @@
     </div>
   </section>
 
+  <section class="panel flow-step" data-method="simplefin">
+    <div class="panel-head"><h2>3. simplefin account</h2></div>
+    {{ parts.simplefin_picker(simplefin) }}
+  </section>
+
   <div class="flow-actions">
     <button type="submit" class="button-link">add account</button>
   </div>
 </form>
 
+{{ parts.simplefin_connect_form('/accounts/new?method=simplefin') }}
+
 {{ parts.cycle_fields_script('account-new-form') }}
+<script>
+  (() => {
+    const form = document.getElementById('account-new-form');
+    function syncMethod() {
+      const method = form.elements.method.value;
+      form.querySelectorAll('[data-method]').forEach((step) => step.classList.toggle('hidden', step.dataset.method !== method));
+    }
+    // simplefin's accounts are asked for only when chosen: reload to ask, keeping what was typed.
+    function askSimplefin() {
+      const ask = form.querySelector('[data-simplefin-ask]');
+      if (form.elements.method.value !== 'simplefin' || !ask) { return false; }
+      const url = new URL(ask.href);
+      url.searchParams.set('name', form.elements.name.value);
+      url.searchParams.set('account_type', form.elements.account_type.value);
+      window.location.assign(url);
+      return true;
+    }
+    form.addEventListener('change', (event) => { if (event.target.name === 'method' && !askSimplefin()) { syncMethod(); } });
+    syncMethod();
+  })();
+</script>
 {% endblock %}

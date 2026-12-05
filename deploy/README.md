@@ -72,6 +72,9 @@ environment only downloads; it starts on the new image next time. `backup`
 keeps the newest `KEEP_BACKUPS` copies of prod's database in `backups/`,
 pausing prod for a few seconds if it is running.
 
+Backups hold the simplefin access URL, which grants read access to the linked
+accounts. Protect them like the database.
+
 On a Synology: Control Panel → Task Scheduler → Create → Scheduled Task →
 User-defined script, user `root`, with the command above. For a task you run
 yourself, untick **Enabled** in the task list once it is saved: a disabled task

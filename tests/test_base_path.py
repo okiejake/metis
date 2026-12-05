@@ -132,3 +132,33 @@ def test_no_template_writes_a_root_relative_url_by_hand():
                 offenders.append(f"{template.name}:{number}")
 
     assert offenders == []
+
+
+HIDDEN_NEXT = re.compile(r'name="next" value="([^"]*)"')
+
+
+@pytest.mark.parametrize("page", PAGES + ["/accounts/new?method=simplefin"])
+def test_a_hidden_next_is_a_plain_in_app_path(under_base, client, db, user_id, page):
+    """`next` is where a redirect goes; the base path is added on the way out,
+    so a `next` that already carries it would end up doubled."""
+    sign_in(client, db, user_id)
+
+    nexts = HIDDEN_NEXT.findall(client.get(f"{BASE}{page}").text)
+
+    assert [value for value in nexts if not value.startswith("/") or value.startswith(BASE)] == []
+
+
+def test_connecting_from_add_account_returns_to_it_under_the_base_path(under_base, client, db, user_id, monkeypatch):
+    import simplefin
+    from tests.test_simplefin_sync import Fake, token
+
+    monkeypatch.setattr(simplefin, "_request", Fake())
+    sign_in(client, db, user_id)
+    page = client.get(f"{BASE}/accounts/new?method=simplefin").text
+    connect_form = r'<form[^>]*id="simplefin-connect"[^>]*>\s*<input type="hidden" name="next" value="([^"]*)"'
+    [next_path] = re.findall(connect_form, page)
+
+    response = client.post(f"{BASE}/simplefin/connect", data={"setup_token": token(), "next": next_path},
+                           follow_redirects=False)
+
+    assert response.headers["location"].startswith(f"{BASE}/accounts/new?method=simplefin&msg=")

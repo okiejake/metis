@@ -14,6 +14,7 @@ Local Python finance tracker with recurring income/expenses and a running-balanc
 - Edit recurring items and one-off transactions
 - Add one-off manual transactions
 - Set a starting balance
+- Sync transactions from simplefin, linked per account
 - Forecast ledger with running balance and first-negative-date alert
 - Dashboard page with monthly running totals and running-balance chart
 - DuckDB local file database (`finance.duckdb`) for all users (no Postgres required)

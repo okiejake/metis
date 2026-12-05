@@ -30,7 +30,13 @@
       <tbody>
         {% for account in accounts %}
         <tr>
-          <td><strong>{{ account.name }}</strong></td>
+          <td>
+            <strong>{{ account.name }}</strong>
+            {% if account.simplefin_account_id %}
+            <span class="table-pill neutral">simplefin</span>
+            <span class="card-note">{{ 'synced ' ~ simplefin_connection.last_success_at.strftime('%Y-%m-%d') if simplefin_connection and simplefin_connection.last_success_at else 'not synced yet' }}</span>
+            {% endif %}
+          </td>
           <td>
             <span class="table-pill {{ 'success' if account.account_type == 'checking' else 'neutral' }}">
               {{ 'checking' if account.account_type == 'checking' else 'credit card' }}
