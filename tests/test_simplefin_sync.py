@@ -326,7 +326,8 @@ def test_two_requests_at_once_make_one_call(db, user_id, accounts, fake):
 
 def test_status_before_any_sync(db, user_id, fake):
     assert sync.status(user_id) == {"state": "none", "last_success_at": None, "last_error": None,
-                                    "next_manual_at": None, "added": 0}
+                                    "next_manual_at": None, "added": 0,
+                                    "title": "not synced yet", "icon": "refresh-cw"}
     connected(db, user_id)
     assert sync.status(user_id)["state"] == "ok"
 
