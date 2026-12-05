@@ -393,7 +393,10 @@ IMPORTED_TRANSACTIONS_TABLE = """
         category_rule_id BIGINT,
         transfer_rule_id BIGINT,
         unexpected BOOLEAN NOT NULL DEFAULT FALSE,
-        note TEXT
+        note TEXT,
+        import_method TEXT NOT NULL DEFAULT 'csv',
+        simplefin_id TEXT,
+        paired_fingerprint TEXT
     )
 """
 
@@ -428,7 +431,8 @@ ACCOUNTS_TABLE = """
         created_at TIMESTAMP NOT NULL DEFAULT NOW(),
         payment_pattern TEXT,
         default_template_id BIGINT,
-        paid_from_account_id BIGINT
+        paid_from_account_id BIGINT,
+        simplefin_account_id TEXT
     )
 """
 
@@ -476,6 +480,52 @@ def _split_bills(conn: duckdb.DuckDBPyConnection) -> None:
              "FROM {source}")
 
 
+# --- simplefin sync -----------------------------------------------------------
+
+# simplefin_account_id links an account to one at the bank, through simplefin;
+# empty means not linked.
+def _simplefin_accounts(conn: duckdb.DuckDBPyConnection) -> None:
+    """Accounts can be linked to a simplefin account. Every existing account
+    starts unlinked."""
+    if "simplefin_account_id" in _columns(conn, "accounts"):
+        return
+    _replace(conn, "accounts", "accounts", ACCOUNTS_TABLE,
+             "INSERT INTO accounts (id, user_id, name, account_type, statement_day, due_day, created_at, "
+             "payment_pattern, default_template_id, paid_from_account_id) "
+             "SELECT id, user_id, name, account_type, statement_day, due_day, created_at, "
+             "payment_pattern, default_template_id, paid_from_account_id FROM {source}")
+
+
+def _simplefin_transactions(conn: duckdb.DuckDBPyConnection) -> None:
+    """A transaction records how it arrived: import_method is 'csv' or
+    'simplefin'. Every existing transaction is csv, with no simplefin pairing."""
+    if "import_method" in _columns(conn, "imported_transactions"):
+        return
+    _replace(conn, "imported_transactions", "imported_transactions", IMPORTED_TRANSACTIONS_TABLE,
+             "INSERT INTO imported_transactions (id, user_id, account, tx_date, description, merchant, amount, "
+             "flow, is_transfer, raw_type, category_id, source_file, fingerprint, created_at, account_id, "
+             "category_via, category_rule_id, transfer_rule_id, unexpected, note) "
+             "SELECT id, user_id, account, tx_date, description, merchant, amount, flow, is_transfer, raw_type, "
+             "category_id, source_file, fingerprint, created_at, account_id, category_via, category_rule_id, "
+             "transfer_rule_id, unexpected, note FROM {source}")
+
+
+# One simplefin connection per user. access_url holds credentials and is never
+# shown or logged. state is 'ok', 'failed' or 'revoked'.
+SIMPLEFIN_CONNECTIONS_TABLE = """
+    CREATE TABLE simplefin_connections (
+        user_id BIGINT PRIMARY KEY,
+        access_url TEXT NOT NULL,
+        claimed_at TIMESTAMP NOT NULL DEFAULT NOW(),
+        last_attempt_at TIMESTAMP,
+        last_success_at TIMESTAMP,
+        last_auto_at TIMESTAMP,
+        state TEXT NOT NULL DEFAULT 'ok',
+        last_error TEXT
+    )
+"""
+
+
 # The steps that bring a v0.4.0 database to this version's shape, in order.
 STEPS: List[Step] = [
     ("inbox_actions", _inbox_actions),
@@ -488,4 +538,6 @@ STEPS: List[Step] = [
     ("transaction_marks", _transaction_marks),
     ("paid_from", _paid_from),
     ("split_bills", _split_bills),
+    ("simplefin_accounts", _simplefin_accounts),
+    ("simplefin_transactions", _simplefin_transactions),
 ]

@@ -578,6 +578,7 @@ SCHEMA = (
     # account's statement. Per account, so no issuer name lives in the code.
     # paid_from_account_id: the checking account that pays a card's statements.
     migrations.ACCOUNTS_TABLE.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS"),
+    migrations.SIMPLEFIN_CONNECTIONS_TABLE.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS"),
     # Templates stand alone, shared by any number of accounts; an account
     # points at its default one.
     """
@@ -678,6 +679,7 @@ INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_imported_user_date ON imported_transactions(user_id, tx_date)",
     "CREATE INDEX IF NOT EXISTS idx_imported_user_account ON imported_transactions(user_id, account_id)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_imported_fingerprint ON imported_transactions(user_id, fingerprint)",
+    "CREATE INDEX IF NOT EXISTS idx_imported_simplefin ON imported_transactions(user_id, account_id, simplefin_id)",
     "CREATE INDEX IF NOT EXISTS idx_import_templates_user ON import_templates(user_id)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_reconciliation_import_unique "
     "ON expected_reconciliations(user_id, imported_transaction_id)",
