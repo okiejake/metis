@@ -164,6 +164,35 @@
 </label>
 {%- endmacro %}
 
+{# Linking to a simplefin account. Not connected: a token field (its form,
+   simplefin_connect_form, sits outside the page's own form). Connected: one
+   card per account, plus none when an account may be unlinked. #}
+{% macro simplefin_connect_form(next_path) -%}
+<form method="post" action="{{ base_path() }}/simplefin/connect" id="simplefin-connect">
+  <input type="hidden" name="next" value="{{ next_path }}" />
+</form>
+{%- endmacro %}
+
+{% macro simplefin_picker(simplefin, account=None) -%}
+{% if not simplefin.connection %}
+<div class="grid-form">
+  <label>
+    setup token
+    <input type="text" name="setup_token" form="simplefin-connect" autocomplete="off" />
+  </label>
+  <div><button type="submit" form="simplefin-connect" class="button-link">connect</button></div>
+</div>
+{% else %}
+{% if simplefin.error %}<p class="card-note">{{ simplefin.error }}</p>{% endif %}
+<div class="choice-cards" role="radiogroup" aria-label="simplefin account">
+  {% if account %}{{ choice_card('simplefin_account', 'none', 'none', checked=not account.simplefin_account_id) }}{% endif %}
+  {% for a in simplefin.options %}
+  {{ choice_card('simplefin_account', a.id, a.name, a.institution, checked=account and a.id == account.simplefin_account_id) }}
+  {% endfor %}
+</div>
+{% endif %}
+{%- endmacro %}
+
 {# A picker of a CSV's columns, for mapping a template. #}
 {% macro column_select(field, header, selected=None, optional=False, required=False) -%}
 <select name="{{ field }}"{{ ' required' if required else '' }}>

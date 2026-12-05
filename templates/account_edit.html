@@ -58,6 +58,11 @@
       </select>
     </label>
     <div class="full-row">
+      <h3>simplefin account</h3>
+      {% if simplefin.connection %}{{ parts.simplefin_picker(simplefin, account) }}
+      {% else %}<a class="button-link" href="{{ base_path() }}/settings?section=simplefin">connect simplefin</a>{% endif %}
+    </div>
+    <div class="full-row">
       <button type="submit" class="button-link">save changes</button>
       <a class="button-link" href="{{ base_path() }}/accounts">cancel</a>
     </div>

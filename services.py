@@ -1832,7 +1832,7 @@ def account_cycle_status(account: Dict[str, Any], today: Optional[date] = None) 
 
 
 ACCOUNT_COLUMNS = ("id, name, account_type, statement_day, due_day, payment_pattern, default_template_id, "
-                   "paid_from_account_id")
+                   "paid_from_account_id, simplefin_account_id")
 
 
 def load_accounts(user_id: int) -> List[Dict[str, Any]]:
