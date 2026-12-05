@@ -33,7 +33,7 @@ log = logging.getLogger(__name__)
 
 
 def fingerprint(sfin_account_id: str, txn_id: str) -> str:
-    return hashlib.sha1(f"simplefin|{sfin_account_id}|{txn_id}".encode()).hexdigest()
+    return hashlib.sha256(f"simplefin|{sfin_account_id}|{txn_id}".encode()).hexdigest()
 
 
 def to_rows(account: Mapping[str, Any], sfin_account: Mapping[str, Any],

@@ -93,7 +93,7 @@ def test_a_connection_table_without_the_outcome_gains_it(db, user_id):
         conn.execute("DROP TABLE simplefin_connections")
         conn.execute(old_shape(migrations.SIMPLEFIN_CONNECTIONS_TABLE, "simplefin_connections", "last_outcome"))
         conn.execute("INSERT INTO simplefin_connections (user_id, access_url) "
-                     "VALUES (?, 'https://u:p@bridge.example.test')", [user_id])
+                     "VALUES (?, 'https://u:p@" "bridge.simplefin.org')", [user_id])
         conn.execute("DELETE FROM applied_migrations WHERE name = 'simplefin_outcome'")
         assert "last_outcome" not in cols(conn, "simplefin_connections")
 

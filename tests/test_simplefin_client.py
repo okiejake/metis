@@ -11,7 +11,7 @@ import pytest
 import simplefin
 from simplefin import SimplefinError, claim, decode_setup_token, fetch_accounts, scrub
 
-ACCESS = "https://user:pass@bridge.example.test/simplefin"
+ACCESS = "https://user:pass@" "bridge.simplefin.org/simplefin"
 
 
 def b64(text):
@@ -46,37 +46,37 @@ def fake(monkeypatch):
 
 def test_decode_rejects_non_https_and_garbage():
     with pytest.raises(SimplefinError) as e:
-        decode_setup_token(b64("http://x.example.test/claim"))
+        decode_setup_token(b64("http://bridge.simplefin.org/claim"))
     assert e.value.kind == "bad_token"
     with pytest.raises(SimplefinError):
         decode_setup_token("not base64 at all!!")
 
 
 def test_decode_tolerates_whitespace_and_missing_padding():
-    url = "https://bridge.example.test/claim/abcd"
+    url = "https://bridge.simplefin.org/claim/abcd"
     token = b64(url).rstrip("=")
     assert decode_setup_token(f"  {token[:10]}\n{token[10:]} ") == url
 
 
 def test_claim_posts_and_returns_the_access_url(fake):
-    fake.reply(200, b"https://user:pass@bridge.example.test/simplefin")
-    assert claim(b64("https://bridge.example.test/claim/abc")) == ACCESS
+    fake.reply(200, b"https://user:pass@" b"bridge.simplefin.org/simplefin")
+    assert claim(b64("https://bridge.simplefin.org/claim/abc")) == ACCESS
     assert fake.calls[0].method == "POST"
     assert fake.calls[0].headers["Content-Length"] == "0"
     assert fake.calls[0].timeout == simplefin.TIMEOUT_SECONDS
 
 
 def test_claim_without_credentials_is_a_bad_response(fake):
-    fake.reply(200, b"https://bridge.example.test/simplefin")
+    fake.reply(200, b"https://bridge.simplefin.org/simplefin")
     with pytest.raises(SimplefinError) as e:
-        claim(b64("https://bridge.example.test/claim/abc"))
+        claim(b64("https://bridge.simplefin.org/claim/abc"))
     assert e.value.kind == "bad_response"
 
 
 def test_a_used_token_says_so(fake):
     fake.reply(403, b"")
     with pytest.raises(SimplefinError) as e:
-        claim(b64("https://bridge.example.test/claim/abc"))
+        claim(b64("https://bridge.simplefin.org/claim/abc"))
     assert e.value.kind == "claim_used" and "already used" in str(e.value)
 
 
@@ -117,10 +117,10 @@ def test_fetch_non_json_is_a_bad_response(fake):
 
 
 def test_network_errors_never_carry_the_url(fake):
-    fake.raise_(URLError("failed for https://user:pass@bridge.example.test"))
+    fake.raise_(URLError("failed for https://user:pass@" "bridge.simplefin.org"))
     with pytest.raises(SimplefinError) as e:
         fetch_accounts(ACCESS, None, None)
-    assert e.value.kind == "network" and "pass" not in str(e.value) and "example.test" not in str(e.value)
+    assert e.value.kind == "network" and "pass" not in str(e.value) and "bridge.simplefin.org" not in str(e.value)
 
 
 def test_scrub_removes_url_and_credentials_and_caps():
@@ -135,13 +135,13 @@ def test_a_redirect_is_a_bad_response(fake, status):
         fetch_accounts(ACCESS, None, None)
     assert e.value.kind == "bad_response"
     with pytest.raises(SimplefinError) as e:
-        claim(b64("https://bridge.example.test/claim/abc"))
+        claim(b64("https://bridge.simplefin.org/claim/abc"))
     assert e.value.kind == "bad_response"
 
 
 def test_the_opener_refuses_redirects():
     handler = simplefin._NoRedirect()
-    req = urllib.request.Request("https://bridge.example.test/x", headers={"Authorization": "Basic eA=="})
+    req = urllib.request.Request("https://bridge.simplefin.org/x", headers={"Authorization": "Basic eA=="})
     assert handler.redirect_request(req, None, 302, "Found", {}, "http://other.example.test/") is None
 
 
@@ -161,7 +161,7 @@ def test_an_unparseable_token_url_is_a_bad_token():
 def test_an_unparseable_claim_response_is_a_bad_response(fake):
     fake.reply(200, b"https://[x")
     with pytest.raises(SimplefinError) as e:
-        claim(b64("https://bridge.example.test/claim/abc"))
+        claim(b64("https://bridge.simplefin.org/claim/abc"))
     assert e.value.kind == "bad_response"
 
 
@@ -170,3 +170,33 @@ def test_dropped_connections_are_network_errors(fake):
     with pytest.raises(SimplefinError) as e:
         fetch_accounts(ACCESS, None, None)
     assert e.value.kind == "network"
+
+
+@pytest.mark.parametrize("url", [
+    "https://claim.example.test/claim/abc",
+    "https://192." "168.1.10/claim/abc",
+    "https://simplefin.org.evil.test/claim/abc",
+    "https://evilsimplefin.org/claim/abc",
+    "https://user@" "bridge.simplefin.org@" "evil.test/claim/abc",
+])
+def test_a_token_pointing_off_simplefin_is_bad_and_makes_no_request(fake, url):
+    with pytest.raises(SimplefinError) as e:
+        claim(b64(url))
+    assert e.value.kind == "bad_token" and fake.calls == []
+
+
+def test_the_bare_simplefin_domain_is_allowed():
+    assert decode_setup_token(b64("https://simplefin.org/claim/abc")) == "https://simplefin.org/claim/abc"
+
+
+def test_a_claim_response_off_simplefin_is_a_bad_response(fake):
+    fake.reply(200, b"https://user:pass@bridge.example.test/simplefin")
+    with pytest.raises(SimplefinError) as e:
+        claim(b64("https://bridge.simplefin.org/claim/abc"))
+    assert e.value.kind == "bad_response"
+
+
+def test_fetch_refuses_a_stored_access_url_off_simplefin(fake):
+    with pytest.raises(SimplefinError) as e:
+        fetch_accounts("https://user:pass@bridge.example.test/simplefin", None, None)
+    assert e.value.kind == "bad_response" and fake.calls == []

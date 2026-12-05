@@ -13,6 +13,7 @@ from datetime import datetime
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit, unquote
 
 TIMEOUT_SECONDS = 30
+ALLOWED_HOST_SUFFIX = "simplefin.org"
 
 _MESSAGES = {
     "bad_token": "that doesn't look like a simplefin setup token",
@@ -45,6 +46,19 @@ def scrub(text: str, access_url: str | None = None) -> str:
     return text[:200]
 
 
+def _checked(url: str):
+    """Split url; return (parts, host:port) only for https on simplefin.org or a subdomain, else None."""
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme != "https" or not (host == ALLOWED_HOST_SUFFIX or host.endswith("." + ALLOWED_HOST_SUFFIX)):
+        return None
+    return parts, host + (f":{port}" if port else "")
+
+
 def decode_setup_token(token: str) -> str:
     raw = re.sub(r"\s+", "", token or "")
     raw += "=" * (-len(raw) % 4)
@@ -52,12 +66,7 @@ def decode_setup_token(token: str) -> str:
         url = base64.b64decode(raw, validate=True).decode("utf-8")
     except (binascii.Error, ValueError):
         raise SimplefinError("bad_token") from None
-    try:
-        parts = urlsplit(url)
-        host = parts.hostname
-    except ValueError:
-        raise SimplefinError("bad_token") from None
-    if parts.scheme != "https" or not host:
+    if _checked(url) is None:
         raise SimplefinError("bad_token")
     return url
 
@@ -89,19 +98,19 @@ def _send(method: str, url: str, headers: dict) -> tuple[int, bytes]:
 
 
 def claim(token: str) -> str:
-    url = decode_setup_token(token)
+    checked = _checked(decode_setup_token(token))
+    if checked is None:
+        raise SimplefinError("bad_token")
+    parts, host = checked
+    url = urlunsplit(("https", host, parts.path, parts.query, ""))
     status, body = _send("POST", url, {"Content-Length": "0"})
     if status == 403:
         raise SimplefinError("claim_used")
     if status != 200:
         raise SimplefinError("bad_response")
     access = body.decode("utf-8", "replace").strip()
-    try:
-        parts = urlsplit(access)
-        ok = parts.scheme == "https" and parts.hostname and parts.username
-    except ValueError:
-        ok = False
-    if not ok:
+    checked = _checked(access)
+    if checked is None or not checked[0].username:
         raise SimplefinError("bad_response")
     return access
 
@@ -113,11 +122,10 @@ def fetch_accounts(
     account_ids: Sequence[str] = (),
     balances_only: bool = False,
 ) -> dict:
-    try:
-        parts = urlsplit(access_url)
-        host = parts.hostname + (f":{parts.port}" if parts.port else "")
-    except (ValueError, TypeError):
-        raise SimplefinError("bad_response") from None
+    checked = _checked(access_url)
+    if checked is None:
+        raise SimplefinError("bad_response")
+    parts, host = checked
     query = [("version", "2")]
     if start is not None:
         query.append(("start-date", str(int(start.timestamp()))))

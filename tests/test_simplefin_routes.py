@@ -55,7 +55,7 @@ def test_connect_then_settings_shows_connected_without_the_url(client, fake):
     assert response.status_code == 303 and "section=simplefin" in response.headers["location"]
 
     page = client.get(response.headers["location"]).text
-    assert "simplefin connected" in page and "example.test" not in page
+    assert "simplefin connected" in page and "bridge.simplefin.org" not in page
     assert "replace token" in page and "disconnect" in page
 
 
@@ -64,7 +64,7 @@ def test_a_bad_token_shows_its_message(client, fake):
     page = client.get(connect(client).headers["location"]).text
 
     assert "this token was already used" in page
-    assert "example.test" not in page
+    assert "bridge.simplefin.org" not in page
     assert "not connected" in page
 
 
@@ -72,7 +72,7 @@ def test_status_json_never_contains_the_url(client, fake):
     connect(client)
     body = client.get("/simplefin/status").text
 
-    assert "example.test" not in body and "pass" not in body
+    assert "bridge.simplefin.org" not in body and "pass" not in body
     assert client.get("/simplefin/status").json()["state"] == "ok"
 
 
@@ -140,6 +140,6 @@ def test_settings_shows_the_last_outcome_escaped(client, linked, db, user_id, ac
     page = client.get("/settings?section=simplefin").text
     assert "<li>Example Checking: 0 new, 1 matched existing, 0 already imported</li>" in page
     assert "<li>&lt;b&gt;reauth&lt;/b&gt; needed at" in page and "<b>reauth" not in page
-    assert "example.test" not in page and "user:pass" not in page
+    assert "bridge.simplefin.org" not in page and "user:pass" not in page
     status = client.get("/simplefin/status").json()
-    assert "1 matched existing" in status["title"] and "example.test" not in str(status)
+    assert "1 matched existing" in status["title"] and "bridge.simplefin.org" not in str(status)

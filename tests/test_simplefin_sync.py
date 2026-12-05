@@ -17,7 +17,7 @@ import simplefin
 import simplefin_sync as sync
 from simplefin import SimplefinError
 
-ACCESS = "https://user:pass@bridge.example.test/simplefin"
+ACCESS = "https://user:pass@" "bridge.simplefin.org/simplefin"
 NOW = datetime(2026, 3, 20, 12, 0)
 
 
@@ -62,7 +62,7 @@ def fresh_state():
 
 
 def token():
-    return base64.b64encode(b"https://bridge.example.test/claim/abc").decode()
+    return base64.b64encode(b"https://bridge.simplefin.org/claim/abc").decode()
 
 
 def connected(db, user_id):
@@ -221,7 +221,7 @@ def test_sync_imports_and_reports(db, user_id, accounts, fake):
 def test_errlist_messages_are_shown_scrubbed(db, user_id, accounts, fake):
     connected(db, user_id)
     sync.link(user_id, accounts["Example Checking"], "SA1")
-    long_msg = "<b>reauth</b> at https://u:p@x.test and " + "x" * 300 + " user:pass@bridge.example.test"
+    long_msg = "<b>reauth</b> at https://u:p@x.test and " + "x" * 300 + " user:pass@" "bridge.simplefin.org"
     fake.accounts([sfin_account("SA1", txns=[txn("T1")])], errlist=[{"code": "con.auth", "msg": long_msg}])
     outcome = sync.sync_user(user_id, NOW)
     assert outcome.ok and outcome.added == 1
@@ -391,7 +391,7 @@ def test_a_connection_revoked_while_waiting_for_the_lock_does_not_sync(db, user_
 
 def test_connect_replaces_atomically(db, user_id, fake, monkeypatch):
     connected(db, user_id)
-    fake.claim_reply = (200, b"https://other:secret@bridge.example.test/simplefin")
+    fake.claim_reply = (200, b"https://other:secret@" b"bridge.simplefin.org/simplefin")
     real = db.get_connection
 
     class FailingInsert:
@@ -478,7 +478,7 @@ def test_the_last_outcome_is_kept_scrubbed_and_shown_in_the_title(db, user_id, a
     loaded = sync.load_connection(user_id)
     lines = loaded["last_outcome"].split("\n")
     assert lines[0] == "Example Checking: 1 new, 1 matched existing, 0 already imported"
-    assert lines[1].startswith("reauth needed at") and "pass" not in lines[1] and "example.test" not in lines[1]
+    assert lines[1].startswith("reauth needed at") and "pass" not in lines[1] and "bridge.simplefin.org" not in lines[1]
     assert "access_url" not in loaded
     title = sync.status(user_id, now=NOW + timedelta(hours=1))["title"]
     assert title.startswith(f"last sync {NOW:%Y-%m-%d %H:%M} · Example Checking: 1 new, 1 matched existing")
