@@ -3413,15 +3413,17 @@ def _assign_import_fingerprints(rows: List[Dict[str, Any]]) -> None:
             )
 
 
-def _unpaired_other_method_rows(
-    conn: Any, user_id: int, account_id: int, method: str, first: date, last: date
+def _other_method_rows(
+    conn: Any, user_id: int, account_id: int, method: str, first: date, last: date, paired: bool = False
 ) -> List[Dict[str, Any]]:
     """Rows of `account_id` that arrived by the method other than `method`,
-    dated within [first, last], and not yet paired with a row of `method`."""
-    unpaired = "simplefin_id IS NULL" if method == "simplefin" else "paired_fingerprint IS NULL"
+    dated within [first, last]: those not yet paired with a row of `method`,
+    or with `paired`, those already paired."""
+    column = "simplefin_id" if method == "simplefin" else "paired_fingerprint"
+    pairing = f"{column} IS NOT NULL" if paired else f"{column} IS NULL"
     found = conn.execute(
         f"SELECT id, tx_date, amount, merchant, description FROM imported_transactions "
-        f"WHERE user_id = ? AND account_id = ? AND import_method <> ? AND {unpaired} "
+        f"WHERE user_id = ? AND account_id = ? AND import_method <> ? AND {pairing} "
         f"AND tx_date >= ? AND tx_date <= ? ORDER BY id",
         [user_id, account_id, method, first, last],
     ).fetchall()
@@ -3498,8 +3500,11 @@ def upsert_imported_transactions(
             # Counted rather than merely looked up: two identical purchases on one
             # day are two charges, so the nth copy in the file is already held only
             # if the account holds at least n of them.
+            # A simplefin row is named by its transaction id (step 1 above), so
+            # only csv rows are judged by content: a new id with the same day,
+            # amount and description is a second charge.
             already_held = False
-            if account_id is not None:
+            if account_id is not None and method != "simplefin":
                 content = _import_content_key(row["tx_date"], row["amount"], row["description"])
                 nth = seen_on_account.get((account_id, method, content), 0)
                 seen_on_account[(account_id, method, content)] = nth + 1
@@ -3517,16 +3522,30 @@ def upsert_imported_transactions(
             if targets[index] is not None:
                 groups.setdefault((targets[index], _import_method(rows[index])), []).append(index)
         pair_of: Dict[int, int] = {}
+        absorbed: set = set()
         window = timedelta(days=DATE_WINDOW_DAYS)
         for (account_id, method), indexes in groups.items():
-            candidates = _unpaired_other_method_rows(
+            candidates = _other_method_rows(
                 conn, user_id, account_id, method, first - window, last + window
             )
             found = pair_rows([rows[index] for index in indexes], candidates)
             for position, held_id in found.items():
                 pair_of[indexes[position]] = held_id
+            leftover = [index for index in indexes if index not in pair_of]
+            if method == "simplefin" or not leftover:
+                continue
+            # A csv row matching a simplefin row already paired with csv is that
+            # same csv row again, re-exported under a label worded differently
+            # (so its fingerprint differs): already imported, one-to-one.
+            already_paired = _other_method_rows(
+                conn, user_id, account_id, method, first - window, last + window, paired=True
+            )
+            for position in pair_rows([rows[index] for index in leftover], already_paired):
+                absorbed.add(leftover[position])
 
         for index in fresh:
+            if index in absorbed:
+                continue
             row, account_id = rows[index], targets[index]
             method = _import_method(row)
             if index in pair_of:

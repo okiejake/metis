@@ -164,3 +164,36 @@ def test_message():
         "Example Checking: 12 new, 4 matched existing, 30 already imported"
     assert it.import_message("Example Checking", {"inserted": 1, "paired": 0, "skipped": 0}) == \
         "Example Checking: 1 new, 0 already imported"
+
+
+def test_new_identical_simplefin_charge_on_resync_is_added(db, user_id, checking):
+    db.upsert_imported_transactions(
+        user_id, sfin_rows(checking, (date(2026, 3, 2), "ACME COFFEE", -5.00, "T1")), "simplefin")
+    result = db.upsert_imported_transactions(user_id, sfin_rows(
+        checking,
+        (date(2026, 3, 2), "ACME COFFEE", -5.00, "T1"),
+        (date(2026, 3, 2), "ACME COFFEE", -5.00, "T3"),
+    ), "simplefin")
+    assert (result["inserted"], result["paired"], result["skipped"]) == (1, 0, 1)
+    assert count_rows(db, user_id) == 2
+
+
+def test_csv_reimport_under_reworded_label_after_pairing_is_already_imported(db, user_id, checking):
+    db.upsert_imported_transactions(
+        user_id, sfin_rows(checking, (date(2026, 3, 2), "ACME COFFEE", -5.00, "T1")), "simplefin")
+    db.upsert_imported_transactions(
+        user_id, [csv_row(checking, date(2026, 3, 2), "ACME COFFEE", -5.00)], EXPORT)
+    relabelled = {**csv_row(checking, date(2026, 3, 2), "ACME COFFEE", -5.00), "account": "Checking Export"}
+    result = db.upsert_imported_transactions(user_id, [relabelled], "other.csv")
+    assert (result["inserted"], result["paired"], result["skipped"]) == (0, 0, 1)
+    assert count_rows(db, user_id) == 1
+
+
+def test_reworded_csv_absorbs_only_as_many_rows_as_are_paired(db, user_id, checking):
+    db.upsert_imported_transactions(
+        user_id, sfin_rows(checking, (date(2026, 3, 2), "ACME COFFEE", -5.00, "T1")), "simplefin")
+    db.upsert_imported_transactions(
+        user_id, [csv_row(checking, date(2026, 3, 2), "ACME COFFEE", -5.00)], EXPORT)
+    row = {**csv_row(checking, date(2026, 3, 2), "ACME COFFEE", -5.00), "account": "Checking Export"}
+    result = db.upsert_imported_transactions(user_id, [dict(row), dict(row)], "other.csv")
+    assert (result["inserted"], result["skipped"]) == (1, 1)
