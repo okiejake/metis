@@ -2,6 +2,7 @@
 
 import base64
 import binascii
+import http.client
 import json
 import re
 import ssl
@@ -50,16 +51,30 @@ def decode_setup_token(token: str) -> str:
         url = base64.b64decode(raw, validate=True).decode("utf-8")
     except (binascii.Error, ValueError):
         raise SimplefinError("bad_token") from None
-    parts = urlsplit(url)
-    if parts.scheme != "https" or not parts.hostname:
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        raise SimplefinError("bad_token") from None
+    if parts.scheme != "https" or not host:
         raise SimplefinError("bad_token")
     return url
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect: urllib would resend the Authorization header."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _request(method: str, url: str, headers: dict, timeout: float) -> tuple[int, bytes]:
     req = urllib.request.Request(url, method=method, headers=headers, data=b"" if method == "POST" else None)
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=ssl.create_default_context()), _NoRedirect()
+    )
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=ssl.create_default_context()) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             return resp.status, resp.read()
     except urllib.error.HTTPError as err:
         return err.code, err.read()
@@ -68,7 +83,7 @@ def _request(method: str, url: str, headers: dict, timeout: float) -> tuple[int,
 def _send(method: str, url: str, headers: dict) -> tuple[int, bytes]:
     try:
         return _request(method, url, headers, TIMEOUT_SECONDS)
-    except (OSError, ValueError):  # URLError, timeouts, ssl errors
+    except (OSError, ValueError, http.client.HTTPException):  # URLError, timeouts, TLS, dropped connections
         raise SimplefinError("network") from None
 
 
@@ -80,8 +95,12 @@ def claim(token: str) -> str:
     if status != 200:
         raise SimplefinError("bad_response")
     access = body.decode("utf-8", "replace").strip()
-    parts = urlsplit(access)
-    if parts.scheme != "https" or not parts.hostname or not parts.username:
+    try:
+        parts = urlsplit(access)
+        ok = parts.scheme == "https" and parts.hostname and parts.username
+    except ValueError:
+        ok = False
+    if not ok:
         raise SimplefinError("bad_response")
     return access
 
@@ -93,8 +112,11 @@ def fetch_accounts(
     account_ids: Sequence[str] = (),
     balances_only: bool = False,
 ) -> dict:
-    parts = urlsplit(access_url)
-    host = parts.hostname + (f":{parts.port}" if parts.port else "")
+    try:
+        parts = urlsplit(access_url)
+        host = parts.hostname + (f":{parts.port}" if parts.port else "")
+    except (ValueError, TypeError):
+        raise SimplefinError("bad_response") from None
     query = [("version", "2")]
     if start is not None:
         query.append(("start-date", str(int(start.timestamp()))))

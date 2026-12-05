@@ -1,4 +1,6 @@
 import base64
+import http.client
+import urllib.request
 from datetime import datetime
 from types import SimpleNamespace
 from urllib.error import URLError
@@ -124,3 +126,47 @@ def test_network_errors_never_carry_the_url(fake):
 def test_scrub_removes_url_and_credentials_and_caps():
     assert "pass" not in scrub(f"oops {ACCESS} and https://a:b@x.test", ACCESS)
     assert len(scrub("x" * 500)) == 200
+
+
+@pytest.mark.parametrize("status", [301, 302, 307, 308])
+def test_a_redirect_is_a_bad_response(fake, status):
+    fake.reply(status, b"")
+    with pytest.raises(SimplefinError) as e:
+        fetch_accounts(ACCESS, None, None)
+    assert e.value.kind == "bad_response"
+    with pytest.raises(SimplefinError) as e:
+        claim(b64("https://bridge.example.test/claim/abc"))
+    assert e.value.kind == "bad_response"
+
+
+def test_the_opener_refuses_redirects():
+    handler = simplefin._NoRedirect()
+    req = urllib.request.Request("https://bridge.example.test/x", headers={"Authorization": "Basic eA=="})
+    assert handler.redirect_request(req, None, 302, "Found", {}, "http://other.example.test/") is None
+
+
+def test_a_server_error_is_a_bad_response(fake):
+    fake.reply(500, b"")
+    with pytest.raises(SimplefinError) as e:
+        fetch_accounts(ACCESS, None, None)
+    assert e.value.kind == "bad_response"
+
+
+def test_an_unparseable_token_url_is_a_bad_token():
+    with pytest.raises(SimplefinError) as e:
+        decode_setup_token(b64("https://[x"))
+    assert e.value.kind == "bad_token"
+
+
+def test_an_unparseable_claim_response_is_a_bad_response(fake):
+    fake.reply(200, b"https://[x")
+    with pytest.raises(SimplefinError) as e:
+        claim(b64("https://bridge.example.test/claim/abc"))
+    assert e.value.kind == "bad_response"
+
+
+def test_dropped_connections_are_network_errors(fake):
+    fake.raise_(http.client.RemoteDisconnected("gone"))
+    with pytest.raises(SimplefinError) as e:
+        fetch_accounts(ACCESS, None, None)
+    assert e.value.kind == "network"
