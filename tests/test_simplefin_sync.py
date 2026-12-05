@@ -329,3 +329,112 @@ def test_status_before_any_sync(db, user_id, fake):
                                     "next_manual_at": None, "added": 0}
     connected(db, user_id)
     assert sync.status(user_id)["state"] == "ok"
+
+
+# --- failures that are not simplefin's -----------------------------------------
+
+def test_an_unexpected_error_is_logged_without_the_access_url(db, user_id, accounts, fake, monkeypatch, caplog):
+    connected(db, user_id)
+    sync.link(user_id, accounts["Example Checking"], "SA1")
+    fake.accounts([sfin_account("SA1", txns=[txn("T1")])])
+
+    def broken(*args):
+        raise RuntimeError("database fell over near " + ACCESS)
+
+    monkeypatch.setattr(sync, "import_rows", broken)
+    with caplog.at_level("ERROR", logger="simplefin_sync"):
+        outcome = sync.sync_user(user_id, NOW)
+    assert not outcome.ok
+    logged = caplog.text
+    assert "RuntimeError" in logged and "Traceback" in logged
+    assert ACCESS not in logged and "pass" not in logged
+    loaded = sync.load_connection(user_id)
+    assert loaded["state"] == "failed" and loaded["last_error"] == sync.SYNC_FAILED
+    assert loaded["last_error"] != str(SimplefinError("bad_response"))
+
+
+def test_an_error_before_the_request_is_recorded_not_raised(db, user_id, accounts, fake, monkeypatch, caplog):
+    connected(db, user_id)
+    sync.link(user_id, accounts["Example Checking"], "SA1")
+
+    def broken(*args):
+        raise RuntimeError("lookup failed")
+
+    monkeypatch.setattr(sync, "_linked_accounts", broken)
+    with caplog.at_level("ERROR", logger="simplefin_sync"):
+        assert sync.start_sync(user_id, manual=True, now=NOW) == "started"
+        sync._join_all()
+    assert "RuntimeError" in caplog.text
+    assert sync.status(user_id, now=NOW)["state"] == "failed"
+    assert fake.calls == []
+
+
+def test_a_connection_revoked_while_waiting_for_the_lock_does_not_sync(db, user_id, accounts, fake, monkeypatch):
+    connected(db, user_id)
+    sync.link(user_id, accounts["Example Checking"], "SA1")
+    real_load = sync.load_connection
+    reads = []
+
+    def load(uid):
+        reads.append(uid)
+        if len(reads) == 2:  # the re-read under the lock: a run just finished and was refused
+            db.execute("UPDATE simplefin_connections SET state = 'revoked' WHERE user_id = ?", [uid])
+        return real_load(uid)
+
+    monkeypatch.setattr(sync, "load_connection", load)
+    assert sync.start_sync(user_id, manual=True, now=NOW) == "revoked"
+    assert not sync._lock_for(user_id).locked()
+    assert fake.calls == []
+
+
+def test_connect_replaces_atomically(db, user_id, fake, monkeypatch):
+    connected(db, user_id)
+    fake.claim_reply = (200, b"https://other:secret@bridge.example.test/simplefin")
+    real = db.get_connection
+
+    class FailingInsert:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def execute(self, sql, *args):
+            if sql.lstrip().startswith("INSERT"):
+                raise RuntimeError("disk full")
+            return self.conn.execute(sql, *args)
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def failing():
+        with real() as conn:
+            yield FailingInsert(conn)
+
+    monkeypatch.setattr(db, "get_connection", failing)
+    with pytest.raises(RuntimeError):
+        sync.connect(user_id, token())
+    monkeypatch.setattr(db, "get_connection", real)
+    assert db.fetch_one("SELECT access_url FROM simplefin_connections WHERE user_id = ?", [user_id])[0] == ACCESS
+
+
+def test_a_bug_while_storing_is_not_blamed_on_simplefin(db, user_id, accounts, fake, monkeypatch, caplog):
+    connected(db, user_id)
+    sync.link(user_id, accounts["Example Checking"], "SA1")
+    fake.accounts([sfin_account("SA1", txns=[txn("T1")])])
+
+    def broken(*args):
+        raise KeyError("inserted")
+
+    monkeypatch.setattr(sync, "import_rows", broken)
+    with caplog.at_level("ERROR", logger="simplefin_sync"):
+        assert not sync.sync_user(user_id, NOW).ok
+    assert "KeyError" in caplog.text
+    assert sync.load_connection(user_id)["last_error"] == sync.SYNC_FAILED
+
+
+def test_a_malformed_reply_stores_nothing(db, user_id, accounts, fake):
+    connected(db, user_id)
+    sync.link(user_id, accounts["Example Checking"], "SA1")
+    sync.link(user_id, accounts["Example Card"], "SA2")
+    fake.accounts([sfin_account("SA1", txns=[txn("T1")]), sfin_account("SA2", txns=["not a transaction"])])
+    assert not sync.sync_user(user_id, NOW).ok
+    assert stored(db, accounts["Example Checking"]) == []
+    assert sync.load_connection(user_id)["last_error"] == str(SimplefinError("bad_response"))

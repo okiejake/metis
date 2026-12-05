@@ -3,11 +3,13 @@ transactions into Metis import rows. The access URL is read only to make a
 request; it is never returned, logged or put in a message."""
 
 import hashlib
+import logging
 import threading
 import time
+import traceback
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 import services as db
@@ -21,6 +23,9 @@ MAX_HISTORY = timedelta(days=90)
 AUTO_EVERY = timedelta(hours=24)
 MANUAL_GAP = timedelta(minutes=15)
 ACCOUNTS_CACHE_SECONDS = 10 * 60
+SYNC_FAILED = "sync failed. it will try again later."
+
+log = logging.getLogger(__name__)
 
 
 def fingerprint(sfin_account_id: str, txn_id: str) -> str:
@@ -67,9 +72,15 @@ def connect(user_id: int, setup_token: str, now: Optional[datetime] = None) -> N
     """Claim the setup token and store the access URL, replacing any connection."""
     access_url = simplefin.claim(setup_token)
     with db.get_connection() as conn:
-        conn.execute("DELETE FROM simplefin_connections WHERE user_id = ?", [user_id])
-        conn.execute("INSERT INTO simplefin_connections (user_id, access_url, claimed_at, state) "
-                     "VALUES (?, ?, ?, 'ok')", [user_id, access_url, now or datetime.now()])
+        conn.execute("BEGIN TRANSACTION")
+        try:
+            conn.execute("DELETE FROM simplefin_connections WHERE user_id = ?", [user_id])
+            conn.execute("INSERT INTO simplefin_connections (user_id, access_url, claimed_at, state) "
+                         "VALUES (?, ?, ?, 'ok')", [user_id, access_url, now or datetime.now()])
+            conn.execute("COMMIT")
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
     _accounts_cache.pop(user_id, None)
 
 
@@ -95,6 +106,22 @@ def _record_failure(user_id: int, err: SimplefinError) -> None:
     state = "revoked" if err.kind == "revoked" else "failed"
     db.execute("UPDATE simplefin_connections SET state = ?, last_error = ? WHERE user_id = ?",
                [state, str(err), user_id])
+
+
+def _log_unexpected(user_id: int, access_url: Optional[str]) -> None:
+    """Log the current exception's traceback, each line scrubbed of the access URL."""
+    lines = traceback.format_exc().splitlines()
+    log.error("simplefin sync for user %s failed unexpectedly:\n%s", user_id,
+              "\n".join(simplefin.scrub(line, access_url) for line in lines))
+
+
+def _record_unexpected(user_id: int, access_url: Optional[str]) -> None:
+    _log_unexpected(user_id, access_url)
+    try:
+        db.execute("UPDATE simplefin_connections SET state = 'failed', last_error = ? WHERE user_id = ?",
+                   [SYNC_FAILED, user_id])
+    except Exception:
+        _log_unexpected(user_id, access_url)
 
 
 # --- linking --------------------------------------------------------------------
@@ -172,50 +199,63 @@ def sync_user(user_id: int, now: Optional[datetime] = None) -> SyncOutcome:
     """One request for every linked account, stored like a CSV import. Records
     the attempt and its outcome on the connection; never raises SimplefinError."""
     now = now or datetime.now()
-    access_url = _access_url(user_id)
-    if not access_url:
-        return SyncOutcome(ok=False)
-    db.execute("UPDATE simplefin_connections SET last_attempt_at = ? WHERE user_id = ?", [now, user_id])
-    linked = _linked_accounts(user_id)
+    access_url = None
     outcome = SyncOutcome(ok=True)
     try:
+        access_url = _access_url(user_id)
+        if not access_url:
+            return SyncOutcome(ok=False)
+        db.execute("UPDATE simplefin_connections SET last_attempt_at = ? WHERE user_id = ?", [now, user_id])
+        linked = _linked_accounts(user_id)
         if linked:
             data = simplefin.fetch_accounts(access_url, sync_window(user_id, now), now,
                                             account_ids=[a["simplefin_account_id"] for a in linked])
             _store(user_id, linked, data, access_url, outcome)
+        db.execute("UPDATE simplefin_connections SET state = 'ok', last_error = NULL, last_success_at = ? "
+                   "WHERE user_id = ?", [now, user_id])
+        return outcome
     except SimplefinError as err:
         _record_failure(user_id, err)
-        return SyncOutcome(ok=False, added=outcome.added)
-    except Exception:  # a malformed reply; its text may carry anything, so none of it is kept
-        _record_failure(user_id, SimplefinError("bad_response"))
-        return SyncOutcome(ok=False, added=outcome.added)
-    db.execute("UPDATE simplefin_connections SET state = 'ok', last_error = NULL, last_success_at = ? "
-               "WHERE user_id = ?", [now, user_id])
-    return outcome
+    except Exception:  # not simplefin's fault: keep a scrubbed trace for the server log
+        _record_unexpected(user_id, access_url)
+    return SyncOutcome(ok=False, added=outcome.added)
+
+
+def _parse(user_id: int, linked: List[Dict[str, Any]], data: Mapping[str, Any], access_url: str):
+    """Rows per linked account, the missing-account lines and the errlist lines.
+    Raises SimplefinError("bad_response") on a malformed reply, before anything is stored."""
+    patterns = db.card_payment_patterns(user_id)
+    try:
+        by_id = {str(a.get("id")): a for a in data.get("accounts") or []}
+        found, missing = [], []
+        for account in linked:
+            sfin_account = by_id.get(account["simplefin_account_id"])
+            if sfin_account is None:
+                missing.append(f"{account['name']}: not in simplefin's reply")
+            else:
+                found.append((account, to_rows(account, sfin_account, patterns)))
+        notes = []
+        for err in data.get("errlist") or []:
+            text = err.get("msg") if isinstance(err, Mapping) else err
+            if text:
+                notes.append(simplefin.scrub(text, access_url))
+    except (KeyError, TypeError, ValueError, AttributeError, InvalidOperation):
+        # its text may carry anything, so none of it is kept
+        raise SimplefinError("bad_response") from None
+    return found, missing + notes
 
 
 def _store(user_id: int, linked: List[Dict[str, Any]], data: Mapping[str, Any], access_url: str,
            outcome: SyncOutcome) -> None:
-    by_id = {str(a.get("id")): a for a in data.get("accounts") or []}
-    patterns = db.card_payment_patterns(user_id)
-    missing = []
-    for account in linked:
-        sfin_account = by_id.get(account["simplefin_account_id"])
-        if sfin_account is None:
-            missing.append(f"{account['name']}: not in simplefin's reply")
-            continue
-        rows = to_rows(account, sfin_account, patterns)
+    found, notes = _parse(user_id, linked, data, access_url)
+    for account, rows in found:
         if not rows:
             continue
         result = import_rows(user_id, rows, "simplefin")
         outcome.added += result["inserted"]
         if result["inserted"] or result.get("paired"):
             outcome.messages.append(import_message(account["name"], result))
-    outcome.messages += missing
-    for err in data.get("errlist") or []:
-        text = err.get("msg") if isinstance(err, Mapping) else err
-        if text:
-            outcome.messages.append(simplefin.scrub(text, access_url))
+    outcome.messages += notes
 
 
 # --- background runner ------------------------------------------------------------
@@ -248,6 +288,8 @@ def start_sync(user_id: int, manual: bool, now: Optional[datetime] = None) -> st
         connection = load_connection(user_id)  # re-read under the lock: a run may have just finished
         if connection is None:
             return "none"
+        if connection["state"] == "revoked":
+            return "revoked"
         if manual:
             last = connection["last_attempt_at"]
             if last is not None and now - last < MANUAL_GAP:
@@ -271,6 +313,8 @@ def start_sync(user_id: int, manual: bool, now: Optional[datetime] = None) -> st
 def _run(user_id: int, now: datetime, lock: threading.Lock) -> None:
     try:
         _last_added[user_id] = sync_user(user_id, now).added
+    except Exception:  # sync_user records its own failures; this is a last guard for the thread
+        _log_unexpected(user_id, None)
     finally:
         lock.release()
 
