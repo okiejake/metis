@@ -389,7 +389,10 @@ def import_rows(user_id: int, parsed: List[Dict[str, Any]], filename: str) -> Di
 
 
 def import_message(account_name: str, result: Mapping[str, int]) -> str:
-    message = f"{account_name}: {result['inserted']} new, {result['skipped']} already imported"
+    message = f"{account_name}: {result['inserted']} new"
+    if result.get("paired"):
+        message += f", {result['paired']} matched existing"
+    message += f", {result['skipped']} already imported"
     if result.get("categorized"):
         message += f", {result['categorized']} categorized"
     return message
