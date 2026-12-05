@@ -29,16 +29,10 @@ def render(request: Request, template_name: str, message: str = "", err: int = 0
 
 
 def simplefin_header(user_id: int) -> Optional[Dict[str, Any]]:
-    """The sync icon's status plus its hover text, or None without a connection."""
+    """The sync icon's status (with its title and icon), or None without a connection."""
     if simplefin_sync.load_connection(user_id) is None:
         return None
-    status = simplefin_sync.status(user_id)
-    text = f"last sync {status['last_success_at'].replace('T', ' ')[:16]}" if status["last_success_at"] else "not synced yet"
-    if status["state"] in ("failed", "revoked") and status["last_error"]:
-        text += f" · {status['last_error']}"
-    if status["next_manual_at"]:
-        text += f" · sync again at {status['next_manual_at'][11:16]}"
-    return {**status, "title": text}
+    return simplefin_sync.status(user_id)
 
 
 def render_part(request: Request, template_name: str, message: str = "", err: int = 0, **context: Any):

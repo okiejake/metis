@@ -319,22 +319,34 @@ def _run(user_id: int, now: datetime, lock: threading.Lock) -> None:
         lock.release()
 
 
+def present(status: Dict[str, Any]) -> Dict[str, Any]:
+    """The status with what the header shows: its hover text and icon."""
+    success = status["last_success_at"]
+    title = f"last sync {success.replace('T', ' ')[:16]}" if success else "not synced yet"
+    broken = status["state"] in ("failed", "revoked")
+    if broken and status["last_error"]:
+        title += f" · {status['last_error']}"
+    if status["next_manual_at"]:
+        title += f" · sync again at {status['next_manual_at'][11:16]}"
+    return {**status, "title": title, "icon": "x" if broken else "refresh-cw"}
+
+
 def status(user_id: int, now: Optional[datetime] = None) -> Dict[str, Any]:
     """What the header shows. next_manual_at is set while a manual sync would wait."""
     now = now or datetime.now()
     connection = load_connection(user_id)
     if connection is None:
-        return {"state": "none", "last_success_at": None, "last_error": None, "next_manual_at": None, "added": 0}
+        return present({"state": "none", "last_success_at": None, "last_error": None, "next_manual_at": None, "added": 0})
     attempt = connection["last_attempt_at"]
     next_manual = attempt + MANUAL_GAP if attempt is not None and attempt + MANUAL_GAP > now else None
     success = connection["last_success_at"]
-    return {
+    return present({
         "state": "running" if _lock_for(user_id).locked() else connection["state"],
         "last_success_at": success.isoformat() if success else None,
         "last_error": connection["last_error"],
         "next_manual_at": next_manual.isoformat() if next_manual else None,
         "added": _last_added.get(user_id, 0),
-    }
+    })
 
 
 def _join_all(timeout: float = 5) -> None:

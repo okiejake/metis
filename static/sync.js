@@ -8,52 +8,40 @@
   'use strict';
 
   const POLL_MS = 3000;
+  const MAX_FAILED_POLLS = 3;
   const CHECK_MS = 2000;
 
-  function stamp(iso) {
-    return String(iso).replace('T', ' ').slice(0, 16);
+  // The server decides the hover text and the icon (status.title, status.icon);
+  // this script only shows them, plus the check after a run it watched.
+  function iconFor(status, showingCheck) {
+    return status.state === 'ok' && showingCheck ? 'check' : status.icon || 'refresh-cw';
   }
 
-  function hoverText(status) {
-    let text = status.last_success_at ? `last sync ${stamp(status.last_success_at)}` : 'not synced yet';
-    if ((status.state === 'failed' || status.state === 'revoked') && status.last_error) {
-      text += ` · ${status.last_error}`;
-    }
-    if (status.next_manual_at) {
-      text += ` · sync again at ${String(status.next_manual_at).slice(11, 16)}`;
-    }
-    return text;
-  }
-
-  function iconFor(state, showingCheck) {
-    if (state === 'failed' || state === 'revoked') return 'x';
-    if (state === 'ok' && showingCheck) return 'check';
-    return 'refresh-cw';
-  }
-
-  function spins(state) {
-    return state === 'running';
+  function spins(status) {
+    return status.state === 'running';
   }
 
   function createDriver(options) {
     const { button, postUrl, statusUrl, render, notify } = options;
     const doFetch = options.fetch;
-    let status = { state: button.getAttribute('data-sync-state') || 'ok' };
+    let status = { state: button.getAttribute('data-sync-state') || 'ok', title: button.getAttribute('title') || '', icon: 'refresh-cw' };
     let ran = false;
     let showingCheck = false;
     let poll = null;
+    let failedPolls = 0;
     let checkTimer = null;
 
     function draw() {
       render({
         state: status.state,
-        icon: iconFor(status.state, showingCheck),
-        spinning: spins(status.state),
-        title: hoverText(status),
+        icon: iconFor(status, showingCheck),
+        spinning: spins(status),
+        title: status.title,
       });
     }
 
     function settle(next) {
+      failedPolls = 0;
       status = next;
       if (status.state === 'running') {
         ran = true;
@@ -73,13 +61,21 @@
     }
 
     function lost() {
-      settle({ state: 'failed', last_success_at: status.last_success_at, last_error: "couldn't reach metis. try again." });
+      settle({ state: 'failed', icon: 'x', added: 0, title: "couldn't reach metis. try again." });
+    }
+
+    // One failed poll says nothing: keep the spinner and ask again.
+    function pollLost() {
+      failedPolls += 1;
+      if (failedPolls >= MAX_FAILED_POLLS) { lost(); return; }
+      clearTimeout(poll);
+      poll = setTimeout(check, POLL_MS);
     }
 
     function check() {
       return doFetch(statusUrl, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
         .then((response) => { if (!response.ok) throw new Error('status'); return response.json(); })
-        .then(settle, lost);
+        .then(settle, pollLost);
     }
 
     function start(auto) {
@@ -94,7 +90,7 @@
     return { start, check, status: () => status };
   }
 
-  const api = { hoverText, iconFor, spins, createDriver };
+  const api = { iconFor, spins, createDriver };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = api;
   }

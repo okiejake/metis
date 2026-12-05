@@ -62,6 +62,29 @@ def test_failed_header_shows_x_state_and_error(client, db, user_id):
     assert "reach simplefin. it will try again later." in page
 
 
+def test_json_carries_the_same_title_and_icon_as_the_render(client, db, user_id):
+    connected(db, user_id)
+    db.execute("UPDATE simplefin_connections SET state = 'failed', last_error = ?, last_success_at = ? WHERE user_id = ?",
+               [simplefin._MESSAGES["network"], "2026-12-01 09:30:00", user_id])
+    body = client.get("/simplefin/status").json()
+    assert body["icon"] == "x"
+    assert body["title"] == "last sync 2026-12-01 09:30 · " + simplefin._MESSAGES["network"]
+    page = client.get("/dashboard").text
+    assert 'data-lucide="x"' in page and "reach simplefin. it will try again later." in page
+
+
+def test_a_rate_limited_click_is_a_200_with_no_x(client, db, user_id, monkeypatch):
+    monkeypatch.setattr(simplefin, "_request", Fake())
+    connected(db, user_id)
+    json = {"Accept": "application/json"}
+    client.post("/simplefin/sync", headers=json)
+    sync._join_all()
+    second = client.post("/simplefin/sync", headers=json)
+    assert second.status_code == 200
+    body = second.json()
+    assert body["result"] == "wait" and body["icon"] == "refresh-cw" and "sync again at" in body["title"]
+
+
 @pytest.mark.skipif(not NODE, reason="node is not installed")
 def test_script_parses_and_cycles():
     parse = subprocess.run([NODE, "--check", str(ROOT / "static" / "sync.js")], capture_output=True, text=True)

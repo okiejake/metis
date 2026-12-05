@@ -56,7 +56,7 @@
           <form method="post" action="{{ base_path() }}/simplefin/sync" class="sync-form" data-sync data-status-url="{{ base_path() }}/simplefin/status">
             <input type="hidden" name="next" value="{{ page_address(request) }}" />
             <button type="submit" class="icon-button" id="sync-button" aria-label="sync" title="{{ simplefin_header.title }}" data-sync-state="{{ simplefin_header.state }}">
-              <i data-lucide="{{ 'x' if simplefin_header.state in ('failed', 'revoked') else 'refresh-cw' }}" class="menu-icon{{ ' is-spinning' if simplefin_header.state == 'running' }}" aria-hidden="true"></i>
+              <i data-lucide="{{ simplefin_header.icon }}" class="menu-icon{{ ' is-spinning' if simplefin_header.state == 'running' }}" aria-hidden="true"></i>
             </button>
           </form>
           {% endif %}
