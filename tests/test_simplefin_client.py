@@ -1,0 +1,126 @@
+import base64
+from datetime import datetime
+from types import SimpleNamespace
+from urllib.error import URLError
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+
+import simplefin
+from simplefin import SimplefinError, claim, decode_setup_token, fetch_accounts, scrub
+
+ACCESS = "https://user:pass@bridge.example.test/simplefin"
+
+
+def b64(text):
+    return base64.b64encode(text.encode()).decode()
+
+
+class Fake:
+    def __init__(self):
+        self.calls = []
+        self._reply = (200, b"")
+        self._raise = None
+
+    def reply(self, status, body):
+        self._reply = (status, body)
+
+    def raise_(self, exc):
+        self._raise = exc
+
+    def __call__(self, method, url, headers, timeout):
+        self.calls.append(SimpleNamespace(method=method, url=url, headers=headers, timeout=timeout))
+        if self._raise:
+            raise self._raise
+        return self._reply
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    f = Fake()
+    monkeypatch.setattr(simplefin, "_request", f)
+    return f
+
+
+def test_decode_rejects_non_https_and_garbage():
+    with pytest.raises(SimplefinError) as e:
+        decode_setup_token(b64("http://x.example.test/claim"))
+    assert e.value.kind == "bad_token"
+    with pytest.raises(SimplefinError):
+        decode_setup_token("not base64 at all!!")
+
+
+def test_decode_tolerates_whitespace_and_missing_padding():
+    url = "https://bridge.example.test/claim/abcd"
+    token = b64(url).rstrip("=")
+    assert decode_setup_token(f"  {token[:10]}\n{token[10:]} ") == url
+
+
+def test_claim_posts_and_returns_the_access_url(fake):
+    fake.reply(200, b"https://user:pass@bridge.example.test/simplefin")
+    assert claim(b64("https://bridge.example.test/claim/abc")) == ACCESS
+    assert fake.calls[0].method == "POST"
+    assert fake.calls[0].headers["Content-Length"] == "0"
+    assert fake.calls[0].timeout == simplefin.TIMEOUT_SECONDS
+
+
+def test_claim_without_credentials_is_a_bad_response(fake):
+    fake.reply(200, b"https://bridge.example.test/simplefin")
+    with pytest.raises(SimplefinError) as e:
+        claim(b64("https://bridge.example.test/claim/abc"))
+    assert e.value.kind == "bad_response"
+
+
+def test_a_used_token_says_so(fake):
+    fake.reply(403, b"")
+    with pytest.raises(SimplefinError) as e:
+        claim(b64("https://bridge.example.test/claim/abc"))
+    assert e.value.kind == "claim_used" and "already used" in str(e.value)
+
+
+def test_fetch_sends_basic_auth_not_userinfo(fake):
+    fake.reply(200, b'{"errlist":[],"connections":[],"accounts":[]}')
+    out = fetch_accounts(ACCESS, datetime(2026, 1, 1), datetime(2026, 2, 1), ["A1", "A2"])
+    assert out == {"errlist": [], "connections": [], "accounts": []}
+    call = fake.calls[0]
+    assert "user:pass@" not in call.url and call.headers["Authorization"].startswith("Basic ")
+    assert urlparse(call.url).path == "/simplefin/accounts"
+    q = parse_qs(urlparse(call.url).query)
+    assert q["version"] == ["2"] and q["account"] == ["A1", "A2"] and "pending" not in q
+    assert q["start-date"] == [str(int(datetime(2026, 1, 1).timestamp()))]
+    assert q["end-date"] == [str(int(datetime(2026, 2, 1).timestamp()))]
+    assert "balances-only" not in q
+
+
+def test_fetch_balances_only(fake):
+    fake.reply(200, b"{}")
+    fetch_accounts(ACCESS, None, None, balances_only=True)
+    q = parse_qs(urlparse(fake.calls[0].url).query)
+    assert q["balances-only"] == ["1"] and "start-date" not in q
+
+
+@pytest.mark.parametrize("status, kind", [(402, "payment"), (403, "revoked")])
+def test_fetch_status_kinds(fake, status, kind):
+    fake.reply(status, b"")
+    with pytest.raises(SimplefinError) as e:
+        fetch_accounts(ACCESS, None, None)
+    assert e.value.kind == kind
+
+
+def test_fetch_non_json_is_a_bad_response(fake):
+    fake.reply(200, b"<html>")
+    with pytest.raises(SimplefinError) as e:
+        fetch_accounts(ACCESS, None, None)
+    assert e.value.kind == "bad_response"
+
+
+def test_network_errors_never_carry_the_url(fake):
+    fake.raise_(URLError("failed for https://user:pass@bridge.example.test"))
+    with pytest.raises(SimplefinError) as e:
+        fetch_accounts(ACCESS, None, None)
+    assert e.value.kind == "network" and "pass" not in str(e.value) and "example.test" not in str(e.value)
+
+
+def test_scrub_removes_url_and_credentials_and_caps():
+    assert "pass" not in scrub(f"oops {ACCESS} and https://a:b@x.test", ACCESS)
+    assert len(scrub("x" * 500)) == 200
