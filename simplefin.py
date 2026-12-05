@@ -14,6 +14,8 @@ from urllib.parse import quote, urlencode, urlsplit, urlunsplit, unquote
 
 TIMEOUT_SECONDS = 30
 ALLOWED_HOST_SUFFIX = "simplefin.org"
+# cloudflare in front of simplefin answers python's default user agent with a 403
+USER_AGENT = "metis"
 
 _MESSAGES = {
     "bad_token": "that doesn't look like a simplefin setup token",
@@ -92,7 +94,7 @@ def _request(method: str, url: str, headers: dict, timeout: float) -> tuple[int,
 
 def _send(method: str, url: str, headers: dict) -> tuple[int, bytes]:
     try:
-        return _request(method, url, headers, TIMEOUT_SECONDS)
+        return _request(method, url, {**headers, "User-Agent": USER_AGENT}, TIMEOUT_SECONDS)
     except (OSError, ValueError, http.client.HTTPException):  # URLError, timeouts, TLS, dropped connections
         raise SimplefinError("network") from None
 
