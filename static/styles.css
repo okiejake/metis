@@ -2777,6 +2777,26 @@ body.amounts-hidden .amount-sensitive {
   width: auto;
   margin: 0;
 }
+.tx-duplicates {
+  display: grid;
+  gap: 0.4rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+}
+.tx-duplicates h3 {
+  margin: 0;
+  font-size: 0.9rem;
+}
+.tx-duplicate {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.6rem;
+}
+.tx-duplicate-name {
+  overflow: hidden;
+  white-space: nowrap;
+}
 .tx-edit-actions {
   display: flex;
   flex-wrap: wrap;

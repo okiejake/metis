@@ -410,8 +410,14 @@ def _undo_unexpected(user_id: int, payload: Dict[str, Any]) -> None:
     _restore_mark(user_id, int(payload["tx_id"]), payload.get("before"))
 
 
+def _undo_duplicate(user_id: int, payload: Dict[str, Any]) -> None:
+    import duplicates  # duplicates imports this module
+
+    duplicates.unmark(user_id, int(payload["duplicate_id"]))
+
+
 _UNDO.update({"dismiss": _undo_dismiss, "bill": _undo_bill, "match": _undo_match, "unmatch": _undo_unmatch,
-              "one_time": _undo_one_time, "unexpected": _undo_unexpected})
+              "one_time": _undo_one_time, "unexpected": _undo_unexpected, "duplicate": _undo_duplicate})
 
 
 # --- The lists ----------------------------------------------------------------

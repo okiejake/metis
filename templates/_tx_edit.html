@@ -54,5 +54,21 @@
       <button type="submit" class="button-link neu-press tx-edit-save" data-split-save>save</button>
     </div>
   </form>
+
+  {% if duplicates %}
+  {# Same account and amount within a week. Choosing one drops this transaction. #}
+  <section class="tx-duplicates" aria-labelledby="tx-duplicates-{{ tx.id }}">
+    <h3 id="tx-duplicates-{{ tx.id }}">duplicate of</h3>
+    {% for other in duplicates %}
+    <form method="post" action="{{ base_path() }}/transactions/{{ tx.id }}/duplicate" class="tx-duplicate">
+      <input type="hidden" name="next" value="{{ next_path }}" />
+      <input type="hidden" name="keep" value="{{ other.id }}" />
+      <span class="tx-edit-date">{{ other.tx_date }}</span>
+      <span class="tx-duplicate-name fade">{{ other.description }}</span>
+      <button type="submit" class="button-link">duplicate</button>
+    </form>
+    {% endfor %}
+  </section>
+  {% endif %}
   {% endif %}
 </div>

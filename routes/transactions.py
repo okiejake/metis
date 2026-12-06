@@ -1,5 +1,5 @@
 """Settle one transaction (#103, #105, #106, #107): category, match, unmatch,
-one-time, unexpected and its clearing. Each returns to `next` on this site with
+one-time, unexpected and its clearing, and duplicate (#141). Each returns to `next` on this site with
 a message that carries an Undo. A category or a bill link also asks the page to
 open the rule prompt for that transaction.
 
@@ -18,6 +18,7 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
+import duplicates
 import settle
 from services import (
     load_bill_by_id,
@@ -111,6 +112,18 @@ def unexpected_clear(request: Request, user: CurrentUser, tx_id: int, next: str 
     return _done(next, "unmarked", action)
 
 
+@router.post("/transactions/{tx_id}/duplicate")
+def duplicate(request: Request, user: CurrentUser, tx_id: int, keep: str = Form(""), next: str = Form("/ledger")):
+    """tx_id is a copy of `keep`: it is dropped, and no import adds it again."""
+    try:
+        if not keep.strip().isdigit():
+            raise ValueError("choose the transaction to keep")
+        action = duplicates.mark(int(user["id"]), tx_id, int(keep))
+    except ValueError as exc:
+        return _failed(next, exc)
+    return _done(next, "duplicate removed", action)
+
+
 @router.post("/rules/preview")
 def rules_preview(request: Request, user: CurrentUser, kind: str = Form("category"), tx_id: str = Form(""),
                   pattern: str = Form(""), amount_min: str = Form(""), amount_max: str = Form(""),
@@ -179,6 +192,7 @@ def edit_form(request: Request, user: CurrentUser, tx_id: int, next: str = "/led
         "split_url": _edit_path(tx_id, next_path, False, split="1"),
         "new_bill_url": f"/bills/new?{urlencode({'from_tx': tx_id, 'next': next_path})}",
         "rule_prompt": rule_prompt,
+        "duplicates": duplicates.candidates(user_id, tx_id),
     }
     if part:
         return render_part(request, "_tx_edit.html", msg, err, **context)
