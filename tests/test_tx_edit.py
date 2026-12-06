@@ -270,3 +270,27 @@ def test_the_chosen_category_shows_as_a_pill_with_its_color(client, db, user_id,
     html = form(client, store["tx"])
     assert re.search(r'<select name="category"[^>]*data-picker-pill', html)
     assert re.search(rf'<option value="{store["home"]}"[^>]*data-color="#123456"', html)
+
+
+# --- Duplicate (#141) -----------------------------------------------------------------
+
+
+def test_duplicate_is_offered_for_a_same_amount_copy_and_can_be_undone(client, db, user_id, accounts, store):
+    copy = add_imported(db, user_id, accounts["Example Checking"], "Example Checking", TODAY - timedelta(days=1),
+                        "ACME STORE 12 COPY", -100.00)
+    html = form(client, copy)
+    assert "duplicate of" in html and f'name="keep" value="{store["tx"]}"' in html
+
+    response = client.post(f"/transactions/{copy}/duplicate", data={"keep": str(store["tx"]), "next": NEXT},
+                           follow_redirects=False)
+    assert response.status_code == 303
+    query = parse_qs(urlsplit(response.headers["location"]).query)
+    assert query["msg"] == ["duplicate removed"] and "undo" in query
+    assert db.fetch_one("SELECT COUNT(*) FROM imported_transactions WHERE id = ?", [copy])[0] == 0
+
+    client.post(f"/inbox/undo/{query['undo'][0]}", data={"next": NEXT}, follow_redirects=False)
+    assert db.fetch_one("SELECT COUNT(*) FROM imported_transactions WHERE id = ?", [copy])[0] == 1
+
+
+def test_a_transaction_with_no_copy_shows_no_duplicate_list(client, store):
+    assert "duplicate of" not in form(client, store["tx"])

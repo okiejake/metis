@@ -434,7 +434,7 @@ SEQUENCES = (
     "users", "categories", "bills", "one_time_items", "amount_overrides", "imported_transactions",
     "expected_reconciliations", "expected_match_rules", "accounts", "import_templates", "import_uploads",
     "category_rules", "transaction_splits", "sessions", "card_statements", "transfer_rules",
-    "inbox_actions", "saved_ranges",
+    "inbox_actions", "saved_ranges", "duplicates",
 )
 SCHEMA = (
     """
@@ -580,6 +580,23 @@ SCHEMA = (
     # paid_from_account_id: the checking account that pays a card's statements.
     migrations.ACCOUNTS_TABLE.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS"),
     migrations.SIMPLEFIN_CONNECTIONS_TABLE.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS"),
+    # A transaction the user marked as a copy of another (#141). It was deleted;
+    # its identities stay here so no import adds it again, and `dropped` and
+    # `moved` (json) are what undoing the mark takes. See duplicates.py.
+    """
+    CREATE TABLE IF NOT EXISTS duplicates (
+        id BIGINT PRIMARY KEY DEFAULT nextval('duplicates_id_seq'),
+        user_id BIGINT NOT NULL,
+        account_id BIGINT NOT NULL,
+        kept_id BIGINT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        paired_fingerprint TEXT,
+        simplefin_id TEXT,
+        dropped TEXT NOT NULL,
+        moved TEXT NOT NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+    )
+    """,
     # Every request made to simplefin with a user's access URL, for its daily budget.
     """
     CREATE TABLE IF NOT EXISTS simplefin_requests (
@@ -3479,6 +3496,12 @@ def upsert_imported_transactions(
             [user_id, *fingerprints, *fingerprints],
         ).fetchall()
         already_present = {value for found in existing for value in found if value}
+        # A copy the user marked duplicate (#141) stays gone.
+        dropped = conn.execute(
+            "SELECT account_id, fingerprint, paired_fingerprint, simplefin_id FROM duplicates WHERE user_id = ?",
+            [user_id],
+        ).fetchall()
+        already_present |= {value for found in dropped for value in found[1:3] if value}
         sfin_accounts = sorted({account_id for row, account_id in zip(rows, targets)
                                 if _import_method(row) == "simplefin" and account_id is not None})
         known_sfin_ids: set = set()
@@ -3491,6 +3514,7 @@ def upsert_imported_transactions(
                     [user_id, *sfin_accounts],
                 ).fetchall()
             }
+            known_sfin_ids |= {(int(found[0]), found[3]) for found in dropped if found[3]}
 
         # Steps 1-3: rows already imported by their own method are skipped.
         seen_in_batch: set = set()
