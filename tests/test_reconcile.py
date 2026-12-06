@@ -68,6 +68,24 @@ def test_equal_merchants_match_and_empty_ones_do_not():
     assert not texts_match({"merchant": "#1", "description": "a"}, {"merchant": "", "description": "b"})
 
 
+def test_description_inside_the_other_matches_when_merchants_differ():
+    # a bank prefixes its export and keeps punctuation that the feed drops;
+    # each source names the merchant its own way
+    feed = {"merchant": "P2P Transfer", "description": "examplepay transfer appjordan springfield il"}
+    export = {"merchant": "Jordan Lee", "description": "withdrawal debit card examplepay transfer app*jordan springfield il"}
+    assert texts_match(feed, export) and texts_match(export, feed)
+
+
+def test_equal_descriptions_match_when_merchants_differ():
+    assert texts_match({"merchant": "Example Financial", "description": "deposit ach 1001 co: example bank"},
+                       {"merchant": "Savings top-up", "description": "deposit ach 1001 co: example bank"})
+
+
+def test_short_description_does_not_match_by_containment():
+    assert not texts_match({"merchant": "", "description": "ATM 42"},
+                           {"merchant": "", "description": "ATM WITHDRAWAL ACME PLAZA"})
+
+
 def test_pair_rows_uses_each_existing_row_once():
     existing = [{"id": 7, "tx_date": date(2026, 3, 2), "amount": -5.0, "merchant": "ACME", "description": "ACME"}]
     incoming = [{"tx_date": date(2026, 3, 2), "amount": -5.0, "merchant": "ACME", "description": "ACME"}] * 2
@@ -81,6 +99,17 @@ def test_a_simplefin_copy_of_a_csv_row_is_paired_not_added(db, user_id, checking
     assert (result["inserted"], result["paired"], result["skipped"]) == (0, 1, 0)
     assert simplefin_id_of(db, csv_id) == "T1"
     assert count_rows(db, user_id) == 1
+
+
+def test_a_simplefin_copy_is_paired_by_description_when_merchants_differ(db, user_id, checking):
+    csv_id = add_csv(db, user_id, checking, date(2026, 3, 2),
+                     "withdrawal debit card examplepay transfer app*jordan springfield il", -20.00)
+    db.execute("UPDATE imported_transactions SET merchant = 'Jordan Lee' WHERE id = ?", [csv_id])
+    rows = sfin_rows(checking, (date(2026, 3, 2), "examplepay transfer appjordan springfield il", -20.00, "T1"))
+    rows[0]["merchant"] = "P2P Transfer"
+    result = db.upsert_imported_transactions(user_id, rows, "simplefin")
+    assert (result["inserted"], result["paired"]) == (0, 1)
+    assert simplefin_id_of(db, csv_id) == "T1"
 
 
 def test_resync_counts_already_imported_not_matched(db, user_id, checking):

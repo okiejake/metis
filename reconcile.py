@@ -5,7 +5,7 @@ from datetime import date, datetime
 from typing import Any, Dict, Mapping, Sequence
 
 DATE_WINDOW_DAYS = 3
-MIN_CONTAINED_MERCHANT = 4
+MIN_CONTAINED = 4
 
 _DIGITS_AND_PUNCTUATION = re.compile(r"[\d\W_]+", re.UNICODE)
 
@@ -17,13 +17,17 @@ def normalize(text: str) -> str:
 
 
 def texts_match(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
-    """Merchants equal, or one row's merchant (at least 4 characters) inside the
-    other's description, all normalized."""
+    """Merchants equal, or one row's merchant or description (at least 4
+    characters) inside the other's description, all normalized. Descriptions
+    count because each source names merchants its own way, while a bank's
+    export usually only adds to the description its feed sends."""
     merchant_a, merchant_b = normalize(a.get("merchant")), normalize(b.get("merchant"))
     if merchant_a and merchant_a == merchant_b:
         return True
-    for merchant, other in ((merchant_a, b), (merchant_b, a)):
-        if len(merchant) >= MIN_CONTAINED_MERCHANT and merchant in normalize(other.get("description")):
+    description_a, description_b = normalize(a.get("description")), normalize(b.get("description"))
+    for text, other in ((merchant_a, description_b), (merchant_b, description_a),
+                        (description_a, description_b), (description_b, description_a)):
+        if len(text) >= MIN_CONTAINED and text in other:
             return True
     return False
 
