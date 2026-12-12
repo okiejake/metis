@@ -14,7 +14,7 @@ from services import SESSION_COOKIE
 
 SIGNED = {"name": "Acme export", "date_field": "Posting Date", "description_field": "Details",
           "amount_layout": "signed", "amount_field": "Amount", "amount_sign": "inverted",
-          "date_format": "%m/%d/%Y"}
+          "date_format": "%m/%d/%Y", "clearing_date_field": "Cleared On"}
 SPLIT = {"name": "Example Bank export", "date_field": "Date", "description_field": "Memo",
          "amount_layout": "split", "amount_in_field": "Credit", "amount_out_field": "Debit"}
 
@@ -42,7 +42,7 @@ def test_the_template_page_shows_its_settings(client, user_id, accounts):
     page = client.get(f"/templates/{template_id}").text.lower()
 
     assert "acme export" in page
-    for column in ("posting date", "details", "amount"):
+    for column in ("posting date", "details", "amount", "cleared on"):
         assert column in page
     assert "11/13/2026" in page, "the date format is shown by example"
     assert "one column" in page
