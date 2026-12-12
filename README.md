@@ -19,6 +19,13 @@ Local Python finance tracker with recurring income/expenses and a running-balanc
 - Dashboard page with monthly running totals and running-balance chart
 - DuckDB local file database (`finance.duckdb`) for all users (no Postgres required)
 
+## Docs
+
+The [wiki](https://github.com/okiejake/metis/wiki) holds the user
+[guide](https://github.com/okiejake/metis/wiki/getting-started) and the
+[design](https://github.com/okiejake/metis/wiki/design) docs, including the
+[database](https://github.com/okiejake/metis/wiki/database) design.
+
 ## Run
 
 One-time setup, with Python 3.12 or newer:
