@@ -150,7 +150,7 @@
       <tbody>
         {% for t in templates %}
         <tr>
-          <td><strong>{{ t.name }}</strong></td>
+          <td><a href="{{ base_path() }}/templates/{{ t.id }}"><strong>{{ t.name }}</strong></a></td>
           <td>{{ t.created }}</td>
           <td>{{ t.used_by|join(', ') or '—' }}</td>
           <td>

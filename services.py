@@ -614,6 +614,7 @@ SCHEMA = (
         account_id BIGINT,
         date_field TEXT NOT NULL,
         date_fallback_field TEXT,
+        clearing_date_field TEXT,
         date_format TEXT,
         amount_field TEXT,
         amount_in_field TEXT,
@@ -1928,6 +1929,14 @@ def _apply_cash_flow_deferral(
     return direct
 
 
+def cleared_on(prefix: str = "") -> str:
+    """SQL for the day a row cleared its account: its clearing date, or the day
+    it was made when it has none. Statements and cash flow go by this day;
+    budgets and spending go by tx_date, the day it was made. `prefix` qualifies
+    the imported_transactions columns (e.g. "i.")."""
+    return f"COALESCE({prefix}clearing_date, {prefix}tx_date)"
+
+
 def _account_scope_sql(account: Optional[Dict[str, Any]], prefix: str = "") -> tuple[str, List[Any]]:
     """SQL predicate + params selecting one account's imported rows by
     account_id, with a name fallback for rows not yet anchored (account_id
@@ -1954,14 +1963,14 @@ def is_default_checking(user_id: int, account: Optional[Dict[str, Any]]) -> bool
 
 def _account_date(user_id: int, account: Optional[Dict[str, Any]], aggregate: str) -> Optional[date]:
     clause, params = _account_scope_sql(account)
-    row = fetch_one(f"SELECT {aggregate}(tx_date) FROM imported_transactions WHERE user_id = ? AND {clause}",
+    row = fetch_one(f"SELECT {aggregate}({cleared_on()}) FROM imported_transactions WHERE user_id = ? AND {clause}",
                     [user_id, *params])
     return _as_date(row[0]) if row and row[0] is not None else None
 
 
 def account_cutover(user_id: int, account: Optional[Dict[str, Any]]) -> Optional[date]:
-    """The latest date imported for an account: its actuals run to here, and
-    its forecast starts from here."""
+    """The latest day an imported row cleared an account: its actuals run to
+    here, and its forecast starts from here."""
     return _account_date(user_id, account, "MAX")
 
 
@@ -1970,7 +1979,7 @@ def latest_checking_actual_date(user_id: int) -> Optional[date]:
 
 
 def account_first_date(user_id: int, account: Optional[Dict[str, Any]]) -> Optional[date]:
-    """The earliest date imported for an account."""
+    """The earliest day an imported row cleared an account."""
     return _account_date(user_id, account, "MIN")
 
 
@@ -2018,15 +2027,19 @@ def _splits_for(user_id: int, tx_ids: List[int]) -> Dict[int, List[Dict[str, Any
 
 
 def load_actual_transactions(
-    user_id: int, account: Optional[Dict[str, Any]], window_start: date, window_end: date
+    user_id: int, account: Optional[Dict[str, Any]], window_start: date, window_end: date,
+    cleared: bool = False,
 ) -> List[Dict[str, Any]]:
     """One account's imported transactions mapped to the ledger row schema.
     Amounts are signed (negative = money out). `description` is the bank's text
     as imported; `bill` names the bill, income or one-time item it is matched
-    to. A matched row takes that item's category unless it has none."""
+    to. A matched row takes that item's category unless it has none. Rows are
+    dated by the day they were made, or with `cleared` by the day they cleared
+    the account (see cleared_on)."""
     scope_clause, scope_params = _account_scope_sql(account, "i.")
+    dated = cleared_on("i.") if cleared else "i.tx_date"
     rows = query_all(f"""
-                SELECT i.id, i.tx_date, i.description, i.merchant, i.amount, i.is_transfer, i.unexpected, i.note,
+                SELECT i.id, {dated} AS tx_date, i.description, i.merchant, i.amount, i.is_transfer, i.unexpected, i.note,
                        COALESCE(b.name, ot.name) AS expected_name,
                        ec.id AS expected_category_id,
                        {category_label("ec")} AS expected_category_name, ec.color AS expected_category_color,
@@ -2042,8 +2055,8 @@ def load_actual_transactions(
                 {category_join("ec", "COALESCE(b.category_id, ot.category_id)", "i.user_id")}
                 {category_join("ic", "i.category_id", "i.user_id")}
                 WHERE i.user_id = ? AND {scope_clause}
-                  AND i.tx_date >= ? AND i.tx_date <= ?
-                ORDER BY i.tx_date, i.id
+                  AND {dated} >= ? AND {dated} <= ?
+                ORDER BY {dated}, i.id
                 """, [user_id, *scope_params, window_start, window_end])
     splits = _splits_for(user_id, [int(row["id"]) for row in rows])
 
@@ -2091,7 +2104,7 @@ def _account_total_before(user_id: int, account: Optional[Dict[str, Any]], cutof
     clause, params = _account_scope_sql(account)
     row = fetch_one(f"""
             SELECT COALESCE(SUM(amount), 0) FROM imported_transactions
-            WHERE user_id = ? AND {clause} AND tx_date < ?
+            WHERE user_id = ? AND {clause} AND {cleared_on()} < ?
             """, [user_id, *params, cutoff_date])
     return float(row[0] if row else 0.0)
 
@@ -2208,18 +2221,21 @@ def _as_date(value: Any) -> date:
 
 
 def _card_rows(user_id: int, card: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Every imported row on a card, oldest first, with its category."""
+    """Every imported row on a card, in the order it cleared, with its category.
+    `cleared_on` files a row on a statement; `tx_date` is the day it was made,
+    which is the day a statement lists."""
     clause, params = _account_scope_sql(card, "i.")
     rows = query_all(f"""
-            SELECT i.id, i.tx_date, i.description, i.merchant, i.amount, i.is_transfer,
+            SELECT i.id, i.tx_date, {cleared_on("i.")} AS cleared_on, i.description, i.merchant, i.amount, i.is_transfer,
                    {category_label("c")} AS category_name, c.color AS category_color
             FROM imported_transactions i
             {category_join("c", "i.category_id", "i.user_id")}
             WHERE i.user_id = ? AND {clause}
-            ORDER BY i.tx_date, i.id
+            ORDER BY cleared_on, i.id
             """, [user_id, *params])
     for row in rows:
         row["tx_date"] = _as_date(row["tx_date"])
+        row["cleared_on"] = _as_date(row["cleared_on"])
         row["amount"] = float(row["amount"])
         row["is_transfer"] = bool(row["is_transfer"])
     return rows
@@ -2249,7 +2265,7 @@ def sync_card_statements(user_id: int, card: Dict[str, Any], today: Optional[dat
     today = today or date.today()
     clause, params = _account_scope_sql(card)
     row = fetch_one(
-        f"SELECT MIN(tx_date) FROM imported_transactions WHERE user_id = ? AND {clause}",
+        f"SELECT MIN({cleared_on()}) FROM imported_transactions WHERE user_id = ? AND {clause}",
         [user_id, *params],
     )
     first = _as_date(row[0]) if row and row[0] else None
@@ -2328,13 +2344,13 @@ def build_card_statements(
     today = today or date.today()
     sync_card_statements(user_id, card, today)
     rows = _card_rows(user_id, card)
-    card_cutover = rows[-1]["tx_date"] if rows else None
+    card_cutover = rows[-1]["cleared_on"] if rows else None
 
     periods = load_recorded_statements(user_id, int(card["id"]))
     if periods:
         close, due = _next_cycle(card, periods[-1]["close_date"])
     else:
-        anchor = rows[0]["tx_date"] if rows else today
+        anchor = rows[0]["cleared_on"] if rows else today
         if cutover is not None:
             anchor = min(anchor, cutover + timedelta(days=1))
         close, due = card_cycle_for_charge(card, min(anchor, today))
@@ -2353,14 +2369,14 @@ def build_card_statements(
     ]
 
     statements: List[Dict[str, Any]] = []
-    carried = round(-sum(row["amount"] for row in rows if row["tx_date"] < first_start), 2)
+    carried = round(-sum(row["amount"] for row in rows if row["cleared_on"] < first_start), 2)
     assumed_payments: List[tuple[date, float]] = []
     for index, period in enumerate(periods):
         start = statements[-1]["close_date"] + timedelta(days=1) if statements else first_start
         close, due = period["close_date"], period["due_date"]
         next_close = periods[index + 1]["close_date"] if index + 1 < len(periods) else None
 
-        activity = [_statement_item(row) for row in rows if start <= row["tx_date"] <= close]
+        activity = [_statement_item(row) for row in rows if start <= row["cleared_on"] <= close]
         charges = -sum(item["delta"] for item in activity if item["kind"] == "charge")
         credits = sum(item["delta"] for item in activity if item["kind"] == "credit")
         payments = sum(item["delta"] for item in activity if item["kind"] == "payment")
@@ -2378,8 +2394,8 @@ def build_card_statements(
         paid_after = [
             _statement_item(row)
             for row in rows
-            if row["is_transfer"] and row["tx_date"] > close
-            and (next_close is None or row["tx_date"] <= next_close)
+            if row["is_transfer"] and row["cleared_on"] > close
+            and (next_close is None or row["cleared_on"] <= next_close)
         ]
         paid_since_close = round(sum((max(item["delta"], 0.0) for item in paid_after), 0.0), 2)
         remaining = round(max(balance - paid_since_close, 0.0), 2)
@@ -3108,7 +3124,8 @@ def collect_account_transactions(
     cutover = account_cutover(user_id, account)
     transactions: List[Dict[str, Any]] = []
     if cutover is not None and window_start <= min(window_end, cutover):
-        transactions.extend(load_actual_transactions(user_id, account, window_start, min(window_end, cutover)))
+        transactions.extend(load_actual_transactions(user_id, account, window_start, min(window_end, cutover),
+                                                     cleared=True))
     if account is not None and account.get("account_type") == "credit_card":
         transactions.extend(_card_forecast(user_id, account, window_start, window_end, cutover, today))
     else:
@@ -3455,6 +3472,34 @@ def _other_method_rows(
     return [dict(zip(keys, row)) for row in found]
 
 
+def _fill_clearing_dates(conn: Any, user_id: int, rows: List[Dict[str, Any]],
+                         targets: List[Optional[int]]) -> None:
+    """Give a held row the clearing date it lacks from an incoming copy of it:
+    the same row imported again (by fingerprint, or by account and content when
+    the export's label changed), or its copy from the other method (by pairing).
+    Re-importing a file with a clearing date column dates rows imported without one."""
+    for row, account_id in zip(rows, targets):
+        if not row.get("clearing_date"):
+            continue
+        content = _import_content_key(row["tx_date"], row["amount"], row["description"])
+        conn.execute(
+            """
+            UPDATE imported_transactions SET clearing_date = ?
+            WHERE id = (
+                SELECT id FROM imported_transactions
+                WHERE user_id = ? AND clearing_date IS NULL
+                  AND (fingerprint = ? OR paired_fingerprint = ?
+                       OR (account_id = ? AND simplefin_id = ?)
+                       OR (account_id = ? AND import_method = ? AND tx_date = ?
+                           AND ROUND(amount, 2) = ? AND UPPER(description) = ?))
+                ORDER BY id LIMIT 1
+            )
+            """,
+            [row["clearing_date"], user_id, row["fingerprint"], row["fingerprint"],
+             account_id, row.get("simplefin_id"), account_id, _import_method(row), *content],
+        )
+
+
 def upsert_imported_transactions(
     user_id: int, rows: List[Dict[str, Any]], source_file: str
 ) -> Dict[str, int]:
@@ -3600,9 +3645,9 @@ def upsert_imported_transactions(
                 INSERT INTO imported_transactions (
                     user_id, account, account_id, tx_date, description, merchant, amount,
                     flow, is_transfer, raw_type, category_id, source_file, fingerprint,
-                    import_method, simplefin_id
+                    import_method, simplefin_id, clearing_date
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
                 """,
                 [
                     user_id,
@@ -3619,11 +3664,13 @@ def upsert_imported_transactions(
                     row["fingerprint"],
                     method,
                     row.get("simplefin_id"),
+                    row.get("clearing_date"),
                 ],
             )
             inserted += 1
             if row["is_transfer"]:
                 transfers += 1
+        _fill_clearing_dates(conn, user_id, rows, targets)
 
     return {
         "inserted": inserted,

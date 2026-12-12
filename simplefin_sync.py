@@ -38,13 +38,16 @@ def fingerprint(sfin_account_id: str, txn_id: str) -> str:
 
 def to_rows(account: Mapping[str, Any], sfin_account: Mapping[str, Any],
             transfer_patterns: Sequence[str] = ()) -> List[Dict[str, Any]]:
-    """One row per posted transaction, shaped like import_templates.parse_row's."""
+    """One row per posted transaction, shaped like import_templates.parse_row's.
+    The day simplefin says it posted is its clearing date; the day it was made
+    is simplefin's transacted_at, or the posted day when it gives none."""
     on_card = account.get("account_type") == "credit_card"
     rows = []
     for txn in sfin_account.get("transactions") or []:
         posted = int(txn.get("posted") or 0)
         if txn.get("pending") or posted == 0:
             continue
+        transacted = int(txn.get("transacted_at") or 0) or posted
         value = Decimal(str(txn["amount"])).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         description = _import_squash(txn.get("description"))
         payee = _import_squash(txn.get("payee") or (txn.get("extra") or {}).get("payee"))
@@ -53,7 +56,8 @@ def to_rows(account: Mapping[str, Any], sfin_account: Mapping[str, Any],
         rows.append({
             "account": account["name"],
             "account_id": int(account["id"]),
-            "tx_date": datetime.fromtimestamp(posted).date(),
+            "tx_date": datetime.fromtimestamp(transacted).date(),
+            "clearing_date": datetime.fromtimestamp(posted).date(),
             "description": description,
             "merchant": payee or derive_merchant(description, on_card),
             "amount": amount,
