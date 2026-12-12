@@ -79,6 +79,7 @@ def _render_map(request, user_id, upload_id, account, values, msg="", err=0):
     header, rows = it.read_csv(upload[1])
     return render(request, "template_map.html", msg, err, upload_id=upload_id, account=account, header=header,
                   sample=rows[:it.SAMPLE_ROWS], values=values, date_formats=it.date_format_choices(),
+                  layout_titles=it.AMOUNT_LAYOUT_TITLES,
                   preview=_preview(header, rows, values))
 
 
@@ -157,3 +158,14 @@ async def save_template(request: Request, user: CurrentUser):
 def delete_template(request: Request, user: CurrentUser, template_id: int):
     it.delete_template(user["id"], template_id)
     return redirect_with_message("/accounts#templates", "Template deleted")
+
+
+@router.get("/templates/{template_id}", response_class=HTMLResponse)
+def template_page(request: Request, user: CurrentUser, template_id: int, msg: str = "", err: int = 0):
+    template = next((t for t in it.load_templates(user["id"]) if t["id"] == template_id), None)
+    if not template:
+        return redirect_with_message("/accounts#templates", "Template not found", is_error=True)
+    date_format = (it.DATE_FORMAT_EXAMPLE.strftime(template["date_format"]) if template["date_format"]
+                   else "read from the file")
+    return render(request, "template.html", msg, err, template=template, date_format=date_format,
+                  layout_title=it.AMOUNT_LAYOUT_TITLES[template["amount_layout"]])

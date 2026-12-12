@@ -22,6 +22,8 @@ import services as db
 from services import CsvImportError, _CARD_PAYMENT_RE, _import_squash, _matches_any
 
 AMOUNT_LAYOUTS = ("signed", "split", "typed")
+# How each layout is named wherever a template is made or shown.
+AMOUNT_LAYOUT_TITLES = {"signed": "one column", "split": "in and out columns", "typed": "amount and type"}
 AMOUNT_SIGNS = ("standard", "inverted")
 
 # Tried in this order when reading a sample, so an ambiguous day/month reads

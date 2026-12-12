@@ -3035,7 +3035,8 @@ body.amounts-hidden .amount-sensitive {
   align-items: start;
 }
 
-.statement-summary {
+.statement-summary,
+.template-settings {
   display: grid;
   gap: 0.1rem;
   margin: 0;
@@ -3043,18 +3044,21 @@ body.amounts-hidden .amount-sensitive {
   font-variant-numeric: tabular-nums;
 }
 
-.statement-summary > div {
+.statement-summary > div,
+.template-settings > div {
   display: flex;
   justify-content: space-between;
   gap: 1rem;
   padding: 0.22rem 0;
 }
 
-.statement-summary dt {
+.statement-summary dt,
+.template-settings dt {
   color: var(--primary-ink);
 }
 
-.statement-summary dd {
+.statement-summary dd,
+.template-settings dd {
   margin: 0;
   text-align: right;
 }

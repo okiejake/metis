@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block content %}
+{% set t = template %}
+<div class="page-bar">
+  <div class="page-bar-title">
+    <p class="page-kicker"><a href="{{ base_path() }}/accounts#templates" class="button-link">← accounts</a></p>
+    <h2>{{ t.name }}</h2>
+  </div>
+</div>
+
+{# The labels match the mapping form's, so a setting reads the same in both. #}
+{% macro setting(label, value) -%}
+{% if value %}<div><dt>{{ label }}</dt><dd>{% filter lower %}{{ value }}{% endfilter %}</dd></div>{% endif %}
+{%- endmacro %}
+
+<section class="panel">
+  <div class="panel-head"><h2>columns</h2></div>
+  <dl class="template-settings">
+    {{ setting('date', t.date_field) }}
+    {{ setting('date if blank', t.date_fallback_field) }}
+    {{ setting('date format', date_format) }}
+    {{ setting('description', t.description_field) }}
+    {{ setting('merchant', t.merchant_field) }}
+    {{ setting('type', t.type_field) }}
+  </dl>
+</section>
+
+<section class="panel">
+  <div class="panel-head"><h2>amounts</h2></div>
+  <dl class="template-settings">
+    {{ setting('layout', layout_title) }}
+    {{ setting('amount', t.amount_field) }}
+    {{ setting('flip signs', 'yes' if t.amount_sign == 'inverted' else '') }}
+    {{ setting('money in', t.amount_in_field) }}
+    {{ setting('money out', t.amount_out_field) }}
+    {{ setting('type value for money in', t.credit_value) }}
+  </dl>
+</section>
+
+<section class="panel">
+  <div class="panel-head"><h2>default for</h2></div>
+  <dl class="template-settings">
+    {{ setting('accounts', t.used_by|join(', ') or 'none') }}
+    {{ setting('created', t.created) }}
+  </dl>
+</section>
+{% endblock %}
