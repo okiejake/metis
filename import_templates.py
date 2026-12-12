@@ -33,12 +33,12 @@ DATE_FORMATS = (
 DATE_FORMAT_EXAMPLE = date(2026, 11, 13)
 
 TEXT_FIELDS = (
-    "name", "date_field", "date_fallback_field", "date_format", "description_field",
+    "name", "date_field", "date_fallback_field", "clearing_date_field", "date_format", "description_field",
     "merchant_field", "type_field", "amount_field", "amount_in_field", "amount_out_field",
     "credit_value",
 )
 COLUMNS = (
-    "id, name, created_at, date_field, date_fallback_field, date_format, description_field, "
+    "id, name, created_at, date_field, date_fallback_field, clearing_date_field, date_format, description_field, "
     "merchant_field, type_field, amount_field, amount_sign, amount_in_field, amount_out_field, credit_value"
 )
 UPLOAD_TTL = timedelta(days=1)
@@ -165,7 +165,7 @@ def build_template(fields: Mapping[str, Any]) -> Dict[str, Any]:
 
 def template_columns(template: Mapping[str, Any]) -> List[str]:
     """Every column the template reads, in form order."""
-    keys = ("date_field", "date_fallback_field", "description_field", "merchant_field", "type_field",
+    keys = ("date_field", "date_fallback_field", "clearing_date_field", "description_field", "merchant_field", "type_field",
             "amount_field", "amount_in_field", "amount_out_field")
     return [template[key] for key in keys if template.get(key)]
 
@@ -264,6 +264,8 @@ def parse_row(row: Mapping[str, str], t: Mapping[str, Any], account: Mapping[str
     date_text = str(row.get(t["date_field"]) or "").strip()
     if not date_text and t.get("date_fallback_field"):
         date_text = str(row.get(t["date_fallback_field"]) or "").strip()
+    # Blank until the account clears it: a pending charge has no clearing date.
+    clearing_text = str(row.get(t["clearing_date_field"]) or "").strip() if t.get("clearing_date_field") else ""
     raw_type = str(row.get(t["type_field"]) or "").strip() if t.get("type_field") else ""
     is_credit, size = _direction(row, t, raw_type)
 
@@ -274,6 +276,7 @@ def parse_row(row: Mapping[str, str], t: Mapping[str, Any], account: Mapping[str
         "account": account["name"],
         "account_id": int(account["id"]),
         "tx_date": parse_date(date_text, t.get("date_format")),
+        "clearing_date": parse_date(clearing_text, t.get("date_format")) if clearing_text else None,
         "description": description,
         "merchant": merchant or derive_merchant(description, on_card),
         "amount": amount,

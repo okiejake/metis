@@ -396,7 +396,8 @@ IMPORTED_TRANSACTIONS_TABLE = """
         note TEXT,
         import_method TEXT NOT NULL DEFAULT 'csv',
         simplefin_id TEXT,
-        paired_fingerprint TEXT
+        paired_fingerprint TEXT,
+        clearing_date DATE
     )
 """
 
@@ -536,6 +537,17 @@ def _simplefin_outcome(conn: duckdb.DuckDBPyConnection) -> None:
     conn.execute("ALTER TABLE simplefin_connections ADD COLUMN last_outcome TEXT")
 
 
+def _clearing_dates(conn: duckdb.DuckDBPyConnection) -> None:
+    """A transaction keeps the day its account cleared it beside the day it was
+    made, and a template can name the column that holds it. A simplefin row was
+    dated by the day simplefin says it posted, which is that clearing day."""
+    if "clearing_date" not in _columns(conn, "imported_transactions"):
+        conn.execute("ALTER TABLE imported_transactions ADD COLUMN clearing_date DATE")
+        conn.execute("UPDATE imported_transactions SET clearing_date = tx_date WHERE import_method = 'simplefin'")
+    if _exists(conn, "import_templates") and "clearing_date_field" not in _columns(conn, "import_templates"):
+        conn.execute("ALTER TABLE import_templates ADD COLUMN clearing_date_field TEXT")
+
+
 # The steps that bring a v0.4.0 database to this version's shape, in order.
 STEPS: List[Step] = [
     ("inbox_actions", _inbox_actions),
@@ -551,4 +563,5 @@ STEPS: List[Step] = [
     ("simplefin_accounts", _simplefin_accounts),
     ("simplefin_transactions", _simplefin_transactions),
     ("simplefin_outcome", _simplefin_outcome),
+    ("clearing_dates", _clearing_dates),
 ]
