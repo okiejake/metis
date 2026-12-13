@@ -54,3 +54,6 @@ _incoming
 Metis.command
 # DuckDB write logs sit beside the database and hold the same data.
 *.duckdb.wal
+
+# Serena MCP: per-machine project index and memories.
+.serena/
